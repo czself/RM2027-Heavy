@@ -6,7 +6,7 @@
 
 #ifdef YZ_DRIVE_BOARD
 #include "drive/yz_io.h"
-#include "yz_calibration.h"
+#include "drive/yz_settings.h"
 static YzMotion motion;
 static YzRadio radio;
 static bool calibrated;
@@ -202,23 +202,13 @@ int main(void)
     MX_CAN1_Init();
     MX_CAN2_Init();
     YzConfig cfg;
-    if (!yz_board_profile(&cfg)) Error_Handler();
 #ifdef YZ_DRIVE_BOARD
-    YzTuning tune = yz_tuning_defaults();
-    tune.wheel_power.idle_w = YZ_WHEEL_IDLE_W;
-    tune.wheel_power.motion_w = YZ_WHEEL_MOTION_W;
-    tune.wheel_power.copper_w = YZ_WHEEL_COPPER_W;
-    tune.home_rad = YZ_HOME_RAD;
-    tune.transfer_m = YZ_TRANSFER_M;
-    tune.contact_nm = YZ_CONTACT_NM;
-    tune.release_nm = YZ_RELEASE_NM;
-    tune.leg_lag_rad = YZ_LEG_LAG_RAD;
-    tune.track_lag_radps = YZ_TRACK_LAG_RADPS;
-    tune.lag_ms = YZ_LAG_MS;
-    if (!yz_io_init()) Error_Handler();
+    YzTuning tune;
+    if (!yz_drive_profile(&cfg, &tune) || !yz_io_init()) Error_Handler();
     calibrated = yz_motion_init(&motion, &cfg, &tune) &&
                  yz_bind(&devices, &cfg, &hcan1, &hcan2);
 #else
+    if (!yz_board_profile(&cfg)) Error_Handler();
     if (yz_init(chassis, &cfg) == YZ_NEED_STOP &&
         !yz_bind(&devices, &cfg, &hcan1, &hcan2)) Error_Handler();
     YzCommand cmd = {0};

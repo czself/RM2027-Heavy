@@ -9,13 +9,22 @@
 #error "Verify the four wheel channels before the step actuators"
 #endif
 
-/* 2026-12-16，C 板静默监听。逐只向前转动整轮，角度增量和转速符号一致。
- * 已核对反馈位置和正方向。电流响应、功率参数与负载条件仍待实测。 */
+/* 2026-12-16，实车逐轮被动核对后，架空和落地短测均通过进退、左右转。
+ * 尚未标定连续运行的供电功率和轮地参数。 */
 #define YZ_WHEEL_BUS 1
 #define YZ_FR_SIGN  (-1)
 #define YZ_FL_SIGN   1
 #define YZ_RL_SIGN   1
 #define YZ_RR_SIGN  (-1)
+
+/* 首次标定后的平地控制沿用四轮 RAM 短测的给定上限。转速是转子给定，
+ * 电流是 C620 指令原始值，均不代表实测峰值。独立于仿真配置。 */
+#define YZ_DRIVE_MPS        0.18f
+#define YZ_DRIVE_RADPS      0.40f
+#define YZ_DRIVE_ACCEL_MPS2 0.90f
+#define YZ_DRIVE_ACCEL_RADPS2 2.0f
+#define YZ_DRIVE_ROTOR_RPM  430.0f
+#define YZ_DRIVE_CURRENT    980.0f
 
 /* 由四轮供电支路实测拟合。变量定义见 motion/yz_power.h，不能直接套用仿真值。 */
 #define YZ_WHEEL_IDLE_W   0.0f

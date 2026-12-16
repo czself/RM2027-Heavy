@@ -19,7 +19,7 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 
 # Linux-only fixture. The firmware uses the actual HAL and its own main.
-add_library(yz_port STATIC board/yz_port.c board/yz_profile.c motion/yz_frames.c
+add_library(yz_port STATIC board/yz_port.c board/yz_profile.c board/drive/yz_settings.c motion/yz_frames.c
     ../Motor_Drivers/3508_Driver.c ../Motor_Drivers/DM_ControlMode.c
     ../Motor_Drivers/DM_J4310_2EC_Driver.c ../Motor_Drivers/DM_J4340_2EC_Driver.c)
 target_include_directories(yz_port PUBLIC tests/host)
@@ -69,6 +69,14 @@ if(BUILD_TESTING)
     add_executable(yz_field_test tests/test_field.c)
     target_link_libraries(yz_field_test PRIVATE yz_plant)
     add_test(NAME field_replay COMMAND yz_field_test)
+    # Run the limited four-wheel trial with simulated CAN feedback. No target I/O.
+    add_executable(yz_trial_test tools/wheel_trial/check.c tools/wheel_trial/bench.c)
+    target_include_directories(yz_trial_test PRIVATE tests)
+    target_link_libraries(yz_trial_test PRIVATE yz_plant)
+    add_test(NAME wheel_trial COMMAND yz_trial_test)
+    add_executable(yz_drive_test tests/test_drive.c)
+    target_link_libraries(yz_drive_test PRIVATE yz_plant)
+    add_test(NAME drive_profile COMMAND yz_drive_test)
     add_executable(yz_disturbance_test tests/test_step_disturbances.c)
     target_link_libraries(yz_disturbance_test PRIVATE yz_plant)
     add_test(NAME step_disturbances COMMAND yz_disturbance_test)
