@@ -1,0 +1,23 @@
+{
+  "name": "RoboMaster Development Board Type C",
+  "vendor": "DJI RoboMaster",
+  "url": "https://www.robomaster.com/",
+  "build": {
+    "cpu": "cortex-m4",
+    "f_cpu": "168000000L",
+    "mcu": "stm32f407igh6",
+    "extra_flags": "-DSTM32F407xx"
+  },
+  "debug": {
+    "default_tools": ["cmsis-dap"],
+    "jlink_device": "STM32F407IG",
+    "openocd_target": "stm32f4x",
+    "svd_path": "STM32F407.svd"
+  },
+  "upload": {
+    "maximum_ram_size": 131072,
+    "maximum_size": 1048576,
+    "protocol": "cmsis-dap",
+    "protocols": ["cmsis-dap", "stlink"]
+  }
+}
