@@ -1,0 +1,373 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>YZ 底盘 · 仿真回放</title>
+<style>
+:root{color-scheme:light;--fg:#153348;--dim:#526c7c;--line:#d5e0e6;--teal:#006f63;--blue:#285aa3;--orange:#b35215}
+*{box-sizing:border-box}
+body{margin:0;background:#f2f6f8;color:var(--fg);font:15px/1.55 "Noto Sans CJK SC","Microsoft YaHei",system-ui,sans-serif}
+main{max-width:1220px;margin:auto;padding:26px 30px}
+header,.bar,.wrap,.controls,.legend{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+header,.bar{justify-content:space-between}
+h1,h2,p{margin:0}
+h1{font-size:26px;letter-spacing:.03em}
+h1 b{font:bold 28px/1 system-ui;color:var(--teal);margin-right:14px}
+h2{font-size:22px}
+small,footer,.muted{color:var(--dim);font-size:13px}
+button,select{cursor:pointer;color:var(--fg);font:inherit;border:1px solid #cbd9e0;background:white;border-radius:7px;padding:7px 14px}
+button:hover,select:hover{background:#eff7f5}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid #ea962f;outline-offset:3px}
+button[aria-pressed=true],#play{background:var(--teal);border-color:var(--teal);color:white}
+button:disabled{opacity:.55}
+article{margin:19px 0 13px;background:white;border:1px solid var(--line);border-radius:14px;overflow:hidden}
+.content{display:grid;grid-template-columns:minmax(0,1fr) 310px}
+.scene{position:relative;background:#fbfdfe;border-right:1px solid var(--line);display:grid;align-content:center}
+#view,#plot{display:block;width:100%;height:auto}
+aside{padding:23px 23px 10px}
+#tag{font-size:13px;font-weight:600;color:var(--teal);letter-spacing:.08em}
+#desc{color:var(--dim);min-height:55px;margin:7px 0 12px;font-size:14px}
+dl{margin:8px 0 14px;font-variant-numeric:tabular-nums}
+dl div{display:flex;justify-content:space-between;align-items:center;gap:6px;padding:8px 0;border-top:1px solid #e3ebef}
+dt{color:var(--dim);font-size:14px}
+dd{font-weight:600;margin:0}
+#switch{font-size:13px;color:var(--teal);padding:7px 0}
+#clock{font:600 14px/1.4 ui-monospace,monospace;white-space:nowrap}
+.controls{padding:12px 20px;border-block:1px solid var(--line);background:#f8fbfc}
+.controls button,.controls select{font-size:14px;padding:6px 12px}
+input{accent-color:var(--teal);flex:1;min-width:120px;cursor:pointer}
+.bottom{padding:16px 20px 12px}
+#measure{font-size:13px;padding:4px 8px}
+.legend{font-size:13px;gap:18px;margin-top:4px}
+.legend span:before{content:"";display:inline-block;width:16px;height:3px;border-radius:3px;vertical-align:middle;margin-right:6px;background:currentColor}
+#steps{display:flex;gap:7px;flex-wrap:wrap;margin-top:6px}
+#steps button{font-size:13px;padding:4px 10px;border-color:#dfebec}
+#steps .selected{background:#e7f5f2;border-color:#7cb8ac;color:#006454}
+footer{line-height:1.8}
+strong{color:var(--teal)}
+@media(max-width:920px){.content{grid-template-columns:1fr}.scene{border:0;border-bottom:1px solid var(--line)}aside{padding:12px 18px}dl{display:grid;grid-template-columns:1fr 1fr;gap:0 20px;margin:0}#desc{min-height:0}main{padding:15px}#steps{gap:5px}.controls input{order:5;flex-basis:98%}}
+@media(max-width:560px){main{padding:12px 8px}button,select{padding:6px 10px}h1{font-size:23px}.wrap{gap:6px}aside{padding:10px 12px}dl{font-size:13px;gap:0 8px}dl div{padding:5px 0;flex-direction:column;align-items:flex-start;gap:0}dt{font-size:12px}.bottom{padding:12px 10px}.controls{padding:10px}.controls button,.controls select{font-size:13px;padding:5px 9px}.legend{gap:9px}#clock{font-size:12px}.scene{overflow:hidden}#view{width:100%}#plot{min-height:75px}}
+</style>
+</head>
+<body>
+<main>
+<header>
+<div><h1><b>YZ</b>底盘运动回放</h1><small>离线闭环仿真 · ET08 / RF206S · 250 Hz</small></div>
+<nav class="wrap" aria-label="工况"><button data-id="drive">平地移动</button><button data-id="slalom">绕桩</button><button data-id="100">100 mm</button><button data-id="150">150 mm</button><button data-id="200">200 mm</button><button data-id="drop">下台试算</button></nav>
+</header>
+<article>
+<section class="content">
+<div class="scene"><canvas id="view" width="1880" height="910" aria-label="底盘姿态与台阶截面"></canvas></div>
+<aside>
+<div id="tag"></div><h2 id="title"></h2><p id="desc"></p>
+<dl id="metrics"></dl>
+<div id="switch"></div>
+</aside>
+</section>
+<div class="controls">
+<button id="play">播放</button><button id="home">回到起点</button>
+<input type="range" id="time" min="0" max="10000" value="0" step="4" aria-label="回放时间">
+<span id="clock"></span>
+<select id="rate" aria-label="回放速度"><option value=".25">0.25×</option><option value=".5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option></select>
+</div>
+<section class="bottom">
+<div class="bar"><div class="wrap"><b id="plotTitle"></b>
+<select id="measure" aria-label="选择上阶曲线">
+<option value="height">轴高</option><option value="speed">前进速度</option>
+<option value="lag">后腿跟随误差</option><option value="load">履带负载</option>
+</select></div><div class="legend" id="legend"></div></div>
+<canvas id="plot" width="2180" height="250" aria-label="随时间变化的实测仿真量"></canvas>
+<div id="steps" aria-label="跳到指定阶段"></div>
+</section>
+</article>
+<footer><strong>回放说明</strong>　曲线与姿态取自 C 控制器闭环仿真记录，可拖动时间轴或点击阶段跳转。虚拟操作手两次下拨再上拨 SD，分别确认导轮支撑和后轮登顶。<br>
+履带阻力参与转速计算。图中采用刚体几何和合成阻力，未验证实车抓地力、承重、重心和电机余量。实车需要人工确认导轮承重和后轮登顶。四轮为右前 1、左前 2、左后 3、右后 4。履带 5、6 和后腿 7、8 使用 MIT 模拟反馈。</footer>
+</main>
+<script>
+"use strict";
+const traces=/*YZ_TRACES*/null;
+const el=id=>document.getElementById(id), c=el("view").getContext("2d"), chart=el("plot").getContext("2d");
+const fg="#153348",muted="#526c7c",teal="#007b6a",blue="#285aa3",orange="#bc591c",pale="#d8e4e9",pi=Math.PI;
+const stage={
+ ready:["待解锁","摇杆回中，SA 与 SD 在下位，等待新的启用动作。"],
+ starting:["等待反馈","检查本次启用后的电机反馈，四轮电流保持为零。"],
+ drive:["平地移动","左摇杆控制前后和横移，右摇杆横向控制转向。依次演示前进、左移、逆时针转向和停车。"],
+ wait:["等待上阶","已锁定本次台阶高度，SD 上拨后开始。"],
+ seek:["接近台阶","先确认两侧履带空载转动，随后双侧持续受载才进入抬升。"],
+ lift:["履带抬升","两侧后腿同步伸展。双履带受载轮程至少 50 mm，曲柄到位、履带持续卸载后转入过沿。"],
+ cross:["前轮过沿","按轮速反馈估算剩余行程，接近目标位置时减速。"],
+ settle:["导轮落台","先保持抬升角并等车轮停稳，再缓慢收腿至导轮相切姿态。"],
+ confirm:["等待承重确认","控制器无法检测导轮是否承重。仿真操作手检查几何接触后，保持摇杆居中，将 SD 下拨后上拨。"],
+ retract:["同步收腿","前轮和导轮支撑车架。两侧后腿同步回到仿真回收角。"],
+ exit:["后轮滚边","保持回收角，前轮继续牵引，后轮沿台阶棱边滚上台面。"],
+ level:["上台停车","到达估算距离后停住，等待轮速回落并检查两侧回收角。"],
+ verify:["等待登顶确认","虚拟操作手检查后轮位置与高度，确认已上台，摇杆居中再将 SD 下拨后上拨。"],
+ done:["本次上阶完成","仿真检测到后轮越沿并停在上台面。重新操作需要先下拨 SA。"]
+};
+let animation=0,mode="200",rows=[],at=0,duration=0,running=false,previous=0,stepButtons=[],series=[],plotMax=200;
+const P=(x,y)=>[x,y],add=(a,b)=>P(a[0]+b[0],a[1]+b[1]),sub=(a,b)=>P(a[0]-b[0],a[1]-b[1]);
+const rotate=(v,a)=>P(v[0]*Math.cos(a)-v[1]*Math.sin(a),v[1]*Math.cos(a)+v[0]*Math.sin(a));
+function path(ctx,points,color,width=1,dash=[]){
+ ctx.beginPath();points.forEach(([x,y],i)=>i?ctx.lineTo(x,y):ctx.moveTo(x,y));
+ ctx.lineWidth=width;ctx.strokeStyle=color;ctx.setLineDash(dash);ctx.stroke();ctx.setLineDash([]);
+}
+function circle(ctx,[x,y],r,fill,line=null,w=1){
+ ctx.beginPath();ctx.arc(x,y,r,0,pi*2);ctx.fillStyle=fill;ctx.fill();
+ if(line){ctx.strokeStyle=line;ctx.lineWidth=w;ctx.stroke()}
+}
+function label(ctx,s,[x,y],color=muted,size=15,align="center",weight=500){
+ if(innerWidth<560)size*=ctx===chart?1.64:1.16;
+ ctx.fillStyle=color;ctx.textAlign=align;ctx.textBaseline="middle";
+ ctx.font=weight+" "+size+"px 'Noto Sans CJK SC','Microsoft YaHei',sans-serif";ctx.fillText(s,x,y)
+}
+function wheel(p,r,angle){
+ circle(c,p,r,"#f4f8fa",fg,5);
+ for(let i=0;i<16;i++){
+  const a=i*pi/8+angle;
+  path(c,[add(p,rotate(P(.83*r,0),a)),add(p,rotate(P(.98*r,0),a+.10))],"#607c8c",3);
+ }
+ circle(c,p,.68*r,"#e5eef2","#9cb4c2",2);
+ for(let i=0;i<6;i++)path(c,[p,add(p,rotate(P(.64*r,0),angle+i*pi/3))],"#aec2ce",4);
+ circle(c,p,10,"white",fg,3);
+}
+function side(r){
+ const drop=mode==="drop",x=r.x_m*1000,h=drop?200:Number(mode),a=r.pitch_rad,q=(r.left_q_rad+r.right_q_rad)/2,scale=drop ? .61 : .743;
+ const map=([u,v])=>P(586+(u-x)*scale,407-v*scale);
+ const F=P(x,76.25+r.front_rise_m*1000), body=(u,v)=>add(F,rotate(P(u,v),a));
+ const A=body(-200,120),D=body(-410,135),B=add(A,rotate(P(99,0),a+q)),v=sub(D,B);
+ const d=Math.hypot(...v),k=(96.949853**2-206**2+d*d)/(2*d),l=Math.sqrt(96.949853**2-k*k);
+ const C=add(B,rotate(P(k,l),Math.atan2(v[1],v[0])));
+ const E=P(r.rear_x_m*1000,76.25+r.rear_rise_m*1000),G=body(-246.5,-47.417119),T=body(134.838456,173.834957);
+ c.lineCap="round";c.lineJoin="round";
+ for(let z=0;z<=480;z+=50)path(c,[map([-1300,z]),map([1600,z])],"#e6edf1");
+ for(let u=-1200;u<1400;u+=100)path(c,[map([u,0]),map([u,500])],"#e6edf1");
+ const edge=map([0,h]),edgeX=edge[0];
+ c.fillStyle="#e3ecf1";c.fillRect(0,407,940,48);c.fillRect(drop?0:edgeX,edge[1],drop?edgeX:940,455-edge[1]);
+ if(drop)path(c,[P(0,edge[1]),edge,P(edgeX,407),P(940,407)],"#6f899a",2.8);
+ else
+ path(c,[P(0,407),P(edgeX,407),edge,P(940,edge[1])],"#6f899a",2.8);
+ path(c,[edge,P(edgeX,60)],"#b6c8d2",1.3,[4,6]);
+ const ex=drop?edgeX-93:Math.min(842,edgeX+17);
+ path(c,[P(ex,edge[1]+4),P(ex,403)],blue,1.5);
+ for(const y of [edge[1]+4,403])path(c,[P(ex-5,y),P(ex+5,y)],blue,2);
+ label(c,h+" mm",[ex+10,(edge[1]+407)/2],blue,16,"left",600);
+ const beam=[D,A,body(-68,110),body(-7,8)].map(map);
+ path(c,beam,"#acc3d0",17);path(c,beam,"#e0ebf0",8);
+ path(c,[map(body(-232,112)),map(G)],"#829dac",10);
+ wheel(map(E),76.25*scale,r.rear_x_m*1000/76.25);
+ wheel(map(F),76.25*scale,x/76.25);
+ for(const [p1,p2,color,w] of [[D,C,blue,10],[B,C,teal,12],[C,E,teal,12],[A,B,orange,11]]){
+  path(c,[map(p1),map(p2)],color,w)
+ }
+ for(const p of [A,B,C,D,E])circle(c,map(p),5.5,"white",fg,2);
+ const contact=r.guide_x_m>0&&Math.abs(r.guide_gap_m)<.001;
+ circle(c,map(G),20*scale,contact?"#b0ead0":"white",teal,4);circle(c,map(G),4,teal);
+ const t=map(T),f=map(F),r1=66.811*scale,r2=28.811*scale;
+ const v2=sub(t,f),aa=Math.atan2(v2[1],v2[0]),b=Math.acos((r1-r2)/Math.hypot(...v2));
+ c.beginPath();c.arc(...f,r1,aa+b,aa-b+2*pi);c.arc(...t,r2,aa-b,aa+b);c.closePath();
+ c.fillStyle="rgba(40,90,163,.09)";c.fill();c.lineWidth=6;c.strokeStyle=blue;c.stroke();
+ c.setLineDash([3,9]);c.lineWidth=2;c.strokeStyle="#d4e4ff";c.lineDashOffset=-r.belt*scale;c.stroke();c.setLineDash([]);c.lineDashOffset=0;
+ circle(c,t,r2-4,"white",blue,2);circle(c,t,5,blue);circle(c,f,8,"white",blue,3);
+ const tag=(pt,dx,dy,name,color)=>{
+  const start=map(pt),end=add(start,[dx,dy]);path(c,[start,end],color,1.3);
+  const side=dx<0?-1:1;
+  label(c,name,add(end,[side*6,0]),color,16,side<0?"right":"left",600);
+ };
+ if(drop)tag(A,55,-33,"4340 曲柄",orange);else tag(A,-22,-44,"4340 曲柄",orange);
+ tag(T,25,-18,"4310 履带",blue);
+ tag(E,-62,-52,"M3508",fg);
+ if(drop)tag(G,-60,13,"导轮",teal);else tag(G,24,-22,contact?"导轮接触":"导轮",teal);
+ label(c,"侧视图   /   车头向右",[34,26],muted,15,"left");
+ label(c,(x>=0?"前轴已过沿 ":"前轴距棱边 ")+Math.abs(x).toFixed(1)+" mm",[34,436],fg,16,"left",600);
+}
+function flat(r){
+ const map=(x,y)=>P(630-y*151,379-x*151);
+ for(let i=-.5;i<=2.5;i+=.5){
+  path(c,[map(i,-1.4),map(i,3.4)],pale);
+  path(c,[map(-.3,i),map(2.4,i)],pale)
+ }
+ path(c,rows.map(s=>map(s.x_m,s.y_m)),"#c0d0d9",3,[5,7]);
+ path(c,rows.filter(s=>s.ms<=r.ms).map(s=>map(s.x_m,s.y_m)),teal,4);
+ label(c,"俯视图   /   初始车头向上",[30,26],muted,15,"left");
+ label(c,"起点",[690,412],muted,16);label(c,"终点",[313,29],muted,16);
+ c.save();c.translate(...map(r.x_m,r.y_m));c.rotate(-r.yaw_rad);
+ c.fillStyle="#e2eef3";c.fillRect(-42,-32,84,64);c.strokeStyle="#829dac";c.lineWidth=2;c.strokeRect(-42,-32,84,64);
+ for(const [x,y,id] of [[41,-31,1],[-41,-31,2],[-41,31,3],[41,31,4]]){
+  c.fillStyle=fg;c.fillRect(x-9,y-15,18,30);
+  c.save();c.translate(x,y);c.rotate(r.yaw_rad);label(c,id,[0,0],"white",14,"center",700);c.restore();
+ }
+ path(c,[[0,15],[0,-22]],teal,5);path(c,[[-10,-11],[0,-23],[10,-11]],teal,5);
+ c.restore();
+ for(const [x,lx,ly,name] of [[120,-r.rc_left,r.rc_forward,"左杆 · 平移"],[815,r.rc_yaw,0,"右杆 · 转向"]]){
+  circle(c,[x,220],55,"white",pale,2);
+  path(c,[[x-48,220],[x+48,220]],pale);path(c,[[x,172],[x,268]],pale);
+  const pos=[x+lx*43,220-ly*43];path(c,[[x,220],pos],teal,4);circle(c,pos,10,teal);
+  label(c,name,[x,300],fg,15)
+ }
+}
+function slalomView(r){
+ const k=70,map=(x,y)=>P(255+k*x,405-k*y);
+ for(let x=-1;x<=7;x++)path(c,[map(x,-.4),map(x,5.4)],pale);
+ for(let y=0;y<=5;y++)path(c,[map(-1.3,y),map(7.3,y)],pale);
+ const coords=rows.map(s=>map(s.x_m,s.y_m));
+ path(c,coords,"#b6c7d1",3,[5,6]);path(c,coords.slice(0,rows.indexOf(r)+1),teal,4);
+ label(c,"俯视图   /   车头向右",[25,25],muted,15,"left");
+ for(let i=0;i<4;i++){
+  const x=i%2?0:6,y=i+1,done=r.passed>i;
+  circle(c,map(x,y),.05*k,done?teal:orange);
+  label(c,(i+1)+"  "+(i%2?"左绕":"右绕"),map(x+(i%2?1:-1),y),done?teal:orange,17,"center",600)
+ }
+ label(c,"起点",map(-1,0),muted,16);label(c,"终点",map(7,5),muted,16);
+ label(c,"横向 6 m   ·   纵向 1 m",[470,439],muted,16);
+ c.save();c.translate(...map(r.x_m,r.y_m));c.rotate(-r.yaw_rad);
+ c.fillStyle="rgba(211,235,246,.85)";c.fillRect(-.30*k,-.31*k,.69*k,.62*k);
+ c.strokeStyle=fg;c.lineWidth=2;c.strokeRect(-.30*k,-.31*k,.69*k,.62*k);
+ path(c,[[-10,0],[17,0]],teal,3);path(c,[[9,-6],[18,0],[9,6]],teal,3);
+ c.restore()
+}
+function plotArea(){
+ const size=Math.min(1090,Math.max(260,el("plot").clientWidth)),small=size<620;
+ const start=small?35:48;
+ return {size,small,start,width:size-start-19};
+}
+function drawPlot(){
+ const {size,small,start,width}=plotArea(),top=16,bottom=97,max=plotMax;
+ if(chart.canvas.width!==size*2)chart.canvas.width=size*2;
+ const X=t=>start+width*t/duration, Y=v=>bottom-(bottom-top)*v/max;
+ chart.setTransform(2,0,0,2,0,0);chart.clearRect(0,0,size,125);
+ for(const f of [0,.5,1]){
+  const v=max*f;
+  path(chart,[[start,Y(v)],[start+width,Y(v)]],pale);
+  label(chart,v.toFixed(max<1?2:max<4?1:0),[start-7,Y(v)],muted,small?11:14,"right");
+ }
+ const tick=(duration>20000?5000:duration<4000?500:2000)*(small?2:1);
+ for(let n=0;n<=duration;n+=tick){
+  label(chart,(n/1000)+" s",[X(n),114],muted,small?11:13);
+  path(chart,[[X(n),top],[X(n),bottom]],pale,1,[3,6]);
+ }
+ for(const [key,color,,k] of series){
+  path(chart,rows.map(r=>[X(r.ms),Y(k*r[key])]),color,2.6);
+ }
+ path(chart,[[X(at),5],[X(at),bottom+3]],fg,1.8);
+ circle(chart,[X(at),7],4,fg);
+}
+const D=180/pi;
+function paint(ms){
+ at=Math.min(duration,Math.max(ms,rows[0].ms));
+ const r=rows.find(v=>v.ms>=at)||rows[rows.length-1],isDrive=mode==="drive";
+ const slalom=mode==="slalom",drop=mode==="drop";
+ const [name,desc]=slalom?["四桩路线","依次从右、左、右、左绕过四个标志点。按底盘矩形外廓和假定的 50 mm 桩半径计算间距。"]:
+ drop?["200 mm 下台试算","三轮仿真中的第一轮。质量、惯量与轮地摩擦是假设值，侧视机构为示意。高倾角提示落地风险。"]:stage[r.stage];
+ el("tag").textContent=slalom?"3v3  ·  绕桩":drop?"仅仿真  ·  下台":isDrive?"八电机 · 平地":"上台阶 · "+mode+" mm";
+ el("title").textContent=name;
+ el("desc").textContent=desc;
+ el("clock").textContent=(at/1000).toFixed(2)+" / "+(duration/1000).toFixed(2)+" s";
+ el("time").value=at;
+ const fmt=(v,unit,k=1,n=1)=>(Math.abs(v*k)<.5*10**(-n)?0:v*k).toFixed(n)+" "+unit;
+ const fields=slalom?[
+  ["已绕过",r.passed+" / 4"],["累计里程",fmt(r.distance_m,"m",1,2)],
+  ["车速",fmt(r.speed_mps,"m/s",1,2)],["迄今最小间距",fmt(r.min_gap_m,"mm",1000)],
+  ["纵向位置",fmt(r.y_m,"m",1,2)],["四轮估算功率",fmt(r.wheel_estimate_w,"W")]
+ ]:drop?[
+  ["前轴升高",fmt(r.front_rise_m,"mm",1000)],["后轴升高",fmt(r.rear_rise_m,"mm",1000)],
+  ["轴线倾角",fmt(r.axle_tilt_deg,"°")],["车架俯仰",fmt(r.pitch_rad,"°",D)],
+  ["纵向速度",fmt(r.vx_mps,"m/s",1,2)],["四轮估算功率",fmt(r.wheel_estimate_w,"W")]
+ ]:isDrive?[
+  ["前进速度",fmt(r.vx_mps,"m/s",1,2)],["左移速度",fmt(r.vy_mps,"m/s",1,2)],
+  ["转向角速度",fmt(r.yaw_radps,"rad/s",1,2)],["累计转角",fmt(r.yaw_rad,"°",D)],
+  ["右前 / 左前电流值",r.fr_raw+" / "+r.fl_raw],["左后 / 右后电流值",r.rl_raw+" / "+r.rr_raw]
+ ]:[
+  ["前轴升高",fmt(r.front_rise_m,"mm",1000)],["后轴升高",fmt(r.rear_rise_m,"mm",1000)],
+  ["左 / 右曲柄角",fmt(r.left_q_rad,"°",D)+" / "+fmt(r.right_q_rad,"°",D)],
+  ["车架俯仰角",fmt(r.pitch_rad,"°",D,2)],
+  ["导轮距台面",r.guide_x_m<0?"尚未过沿":fmt(r.guide_gap_m,"mm",1000,2)],
+  ["左右转矩绝对值",Math.abs(r.left_nm).toFixed(2)+" / "+fmt(Math.abs(r.right_nm),"N·m",1,2)]];
+ if(!el("measure").hidden){
+  if(el("measure").value==="speed")fields[5]=["给定 / 反馈",(r.target_vx_mps*100).toFixed(1)+" / "+fmt(r.vx_mps,"cm/s",100)];
+  if(el("measure").value==="lag")fields[5]=["左右腿误差",(r.left_lag_rad*1000).toFixed(2)+" / "+fmt(r.right_lag_rad,"mrad",1000,2)];
+ }
+ el("metrics").innerHTML=fields.map(([k,v])=>"<div><dt>"+k+"</dt><dd>"+v+"</dd></div>").join("");
+ el("switch").textContent=drop?"平面刚体接触模型  ·  无实车跳台指令":"SA "+(r.sa?"上":"下")+"　SB "+(isDrive||slalom?"下":"上")+"　SC "+({drive:"下",slalom:"下",100:"下",150:"中",200:"上"})[mode]+"　SD "+(r.sd?"上":"下");
+ c.setTransform(2,0,0,2,0,0);c.clearRect(0,0,940,455);
+ if(slalom)slalomView(r);else if(isDrive)flat(r);else side(r);
+ drawPlot();
+ for(let i=0;i<stepButtons.length;i++){
+  const [button,t]=stepButtons[i],next=stepButtons[i+1];
+  button.classList.toggle("selected",at>=t&&(!next||at<next[1]));
+ }
+}
+function pause(){
+ cancelAnimationFrame(animation);running=false;el("play").textContent=at>=duration?"重播":"播放";
+}
+function seek(t){paint(t);pause()}
+function tick(now){
+ if(!running)return;
+ paint(at+Math.max(0,now-previous)*Number(el("rate").value));
+ previous=now;
+ if(at>=duration)pause();else animation=requestAnimationFrame(tick)
+}
+function configurePlot(){
+ const key=mode,drive=key==="drive",measure=el("measure");
+ measure.hidden=drive||key==="slalom"||key==="drop"||!("left_lag_rad" in rows[0]);
+ plotMax=drive?1.6:key==="slalom"?1.2:key==="drop"?360:+key;
+ series=key==="slalom"?[["speed_mps",teal,"车速 m/s",1]]:drive?[["vx_mps",teal,"前进 m/s",1],["vy_mps",blue,"左移 m/s",1],["yaw_radps",orange,"逆时针 rad/s",1]]:
+  [["front_rise_m",blue,"前轴",1000],["rear_rise_m",teal,"后轴",1000]];
+ el("plotTitle").textContent=key==="slalom"?"绕桩车速":drive?"车体反馈速度":"前后轮轴升高量 · mm";
+ if(!measure.hidden){
+  if(measure.value==="speed"){
+   el("plotTitle").textContent="前进速度 · cm/s";
+   series=[["target_vx_mps",blue,"给定",100],["vx_mps",orange,"反馈",100]];plotMax=14;
+  }else if(measure.value==="lag"){
+   el("plotTitle").textContent="曲柄角绝对误差 · mrad";
+   series=[["left_lag_rad",blue,"左腿",1000],["right_lag_rad",orange,"右腿",1000]];
+   plotMax=Math.max(6,Math.ceil(Math.max(...rows.map(r=>Math.max(r.left_lag_rad,r.right_lag_rad)))*500)*2);
+  }else if(measure.value==="load"){
+   el("plotTitle").textContent="履带负载 · 转矩绝对值 N·m";
+   series=[["left_abs_nm",blue,"左履带",1],["right_abs_nm",orange,"右履带",1]];
+   plotMax=Math.max(3,Math.ceil(Math.max(...rows.map(r=>Math.max(r.left_abs_nm,r.right_abs_nm)))));
+  }
+ }
+ el("legend").innerHTML=series.map(([,color,title])=>'<span style="color:'+color+'">'+title+'</span>').join("");
+}
+el("measure").onchange=()=>{configurePlot();paint(at)};
+function choose(key){
+ mode=key;rows=traces[key];duration=rows[rows.length-1].ms;
+ let belt=0,ms=0;
+ for(const r of rows){
+  r.left_abs_nm=Math.abs(r.left_nm||0);r.right_abs_nm=Math.abs(r.right_nm||0);
+  belt+=(r.left_pulley_radps||0)*62.8*(r.ms-ms)/1000;r.belt=belt;ms=r.ms
+ }
+ el("time").max=duration;
+ document.querySelectorAll("[data-id]").forEach(b=>b.setAttribute("aria-pressed",b.dataset.id===mode));
+ const drive=key==="drive";
+ configurePlot();
+ el("steps").replaceChildren();stepButtons=[];
+ const markers=key==="slalom"?[["起点",4],...[1,2,3,4].map(n=>["第 "+n+" 桩",rows.find(r=>r.passed===n).ms]),["到达终点",duration]]:
+  key==="drop"?[["台面",4],["前轮过沿",rows.find(r=>r.x_m>=0).ms],["倾角最大",rows.reduce((a,b)=>a.axle_tilt_deg<b.axle_tilt_deg?a:b).ms],["落地稳定",duration]]:
+  drive?[["起步",4],["前进",300],["左移",3500],["逆时针转向",6700],["停车",8700]]:
+  rows.filter((r,i)=>!i||r.stage!==rows[i-1].stage).filter(r=>!["starting","wait","level"].includes(r.stage))
+    .map(r=>[stage[r.stage][0],r.ms]);
+ for(const [name,t] of markers){
+  const b=document.createElement("button");b.textContent=name;b.addEventListener("click",()=>seek(t));
+  stepButtons.push([b,t]);el("steps").appendChild(b)
+ }
+ seek(4)
+}
+el("play").onclick=()=>{
+ if(running){pause();return}
+ if(at>=duration)paint(4);
+ previous=performance.now();running=true;el("play").textContent="暂停";animation=requestAnimationFrame(tick)
+};
+el("home").onclick=()=>seek(4);
+el("time").oninput=e=>seek(Number(e.target.value));
+el("plot").onclick=e=>{
+ const {size,start,width}=plotArea();
+ seek(duration*(e.offsetX/Math.max(1,e.target.clientWidth)*size-start)/width);
+};
+window.addEventListener("resize",drawPlot);
+document.querySelectorAll("[data-id]").forEach(b=>{b.hidden=!traces[b.dataset.id];b.onclick=()=>choose(b.dataset.id)});
+choose("200");
+</script>
+</body>
+</html>

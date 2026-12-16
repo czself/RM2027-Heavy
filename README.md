@@ -1,0 +1,63 @@
+# 重装
+
+RoboMaster 2027 高校联盟赛 3v3 单底盘工程。使用一块 RoboMaster C 板（STM32F407IGH6），通过 CAN1 连接四个麦轮、两条前履带和两条后腿。ET08 遥控器通过 RF206S 接入 USART3。
+
+[底盘控制与接线](YZ_Chassis/README.md) · [上阶复核](review/README.md) · [标定表](YZ_Chassis/board/yz_calibration.h)
+
+## 当前状态
+
+支持平地移动、履带与后腿慢动、分阶段上台阶。仿真覆盖 100、150、200 mm 三档。实车带载上阶尚未验证。
+
+**默认静默监听。** 四轮、上阶和达妙共用反馈号三项核验开关均为 0。导轮承重和后轮登顶需要操作手分别确认。打滑时，电机反馈无法独立证明车轮已越过台沿。关停或故障失能会解除电机主动支撑。
+
+## 离线验证
+
+在仓库根目录执行。需要 CMake 3.16 及以上、C11 编译器和 Python 3。以下命令不会连接硬件。
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j 2
+ctest --test-dir build --output-on-failure
+./build/yz_sim drive
+./build/yz_sim step 200
+```
+
+生成平地、绕桩和三个高度的浏览器回放。
+
+```sh
+./build/yz_sim drive build/drive.csv
+./build/yz_sim slalom build/slalom.csv
+for height in 100 150 200
+do
+    ./build/yz_sim step "$height" "build/$height.csv"
+done
+python3 -B YZ_Chassis/tools/replay.py build build/replay.html
+```
+
+用浏览器打开 `build/replay.html`。可选的三轮上下台试算需要在 Python 环境中安装 MuJoCo，详见[运行与验证](YZ_Chassis/README.md#运行与验证)。
+
+## C 板构建
+
+安装 PlatformIO Core 后，在仓库根目录编译。同一块 C 板有两个构建目标，默认构建静默监听版。
+
+```sh
+pio run -e cboard_yz_chassis -e cboard_yz_drive -j 2
+```
+
+| 目标 | 功能 |
+| --- | --- |
+| `cboard_yz_chassis` | CAN 静默监听，USART1 输出诊断信息 |
+| `cboard_yz_drive` | ET08 输入、底盘控制、上阶状态机与输出保护 |
+
+## 代码入口
+
+| 模块 | 文件 |
+| --- | --- |
+| C 板主循环 | [yz_main.c](YZ_Chassis/board/yz_main.c) |
+| 遥控和上阶控制 | [yz_radio.c](YZ_Chassis/motion/yz_radio.c)、[yz_motion.c](YZ_Chassis/motion/yz_motion.c) |
+| 麦轮控制与四连杆几何 | [yz_chassis.c](YZ_Chassis/yz_chassis.c)、[yz_geometry.c](YZ_Chassis/yz_geometry.c) |
+| 仿真和异常回归 | [sim](YZ_Chassis/sim)、[tests](YZ_Chassis/tests) |
+
+## 来源与许可
+
+C 板基础工程和复用模块来自 [CZY-06/RM2027](https://github.com/CZY-06/RM2027/tree/c070af2538c8294bad0ffea61423631253e7f5c7/RM2027_CBorad)。本仓库只保留重装底盘及其构建依赖，另设独立的 PlatformIO 配置和离线验证入口。原工程的许可见 [LICENSE](LICENSE)。[CMSIS](Drivers/CMSIS/LICENSE.txt)、[STM32F4 设备文件](Drivers/CMSIS/Device/ST/STM32F4xx/LICENSE.txt) 和 [STM32F4 HAL](Drivers/STM32F4xx_HAL_Driver/LICENSE.txt) 保留各自许可。
