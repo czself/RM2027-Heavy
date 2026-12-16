@@ -118,10 +118,18 @@ bool yz_receive(const YzChassis *c, YzFeedback *fb, const YzFrame *f, uint32_t n
         for (unsigned i = 0; i < WHEEL_COUNT; ++i) {
             const YzMotor w = cfg->wheel[i];
             if (f->bus != w.bus || f->id != 0x200u + w.id) continue;
-            if (be16(p) >= 8192u) return false;
+            const unsigned angle = be16(p);
+            if (angle >= YZ_COUNTS) {
+                if (cfg->loops.enabled) yz_count_rotor(&fb->encoder[i], angle, 0, 0);
+                return false;
+            }
             const int raw = (int)be16(p + 2);
+            const float rpm = (float)(raw < 32768 ? raw : raw - 65536);
+            const YzSample *prev = &fb->wheel[i];
+            const float bound = fmaxf(cfg->max_rotor_rpm, fmaxf(fabsf(prev->speed), fabsf(rpm)));
+            yz_count_rotor(&fb->encoder[i], angle, now - prev->stamp_ms, bound);
             fb->wheel[i] = (YzSample){.stamp_ms = now, .valid = true,
-                .speed = (float)(raw < 32768 ? raw : raw - 65536)};
+                .speed = rpm};
             return true;
         }
     }

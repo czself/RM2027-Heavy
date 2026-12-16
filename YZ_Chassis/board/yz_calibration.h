@@ -26,6 +26,15 @@
 #define YZ_DRIVE_ROTOR_RPM  430.0f
 #define YZ_DRIVE_CURRENT    980.0f
 
+/* 四轮角度 P 外环的离线起始值，按 CAN ID 1..4 独立调。
+ * 每组为 Kp (1/s) 和最大转速修正 (输出轴 rad/s)。只在控制版使用。 */
+#define YZ_WHEEL_LOOPS {{8.0f,.25f}, {8.0f,.25f}, {8.0f,.25f}, {8.0f,.25f}}
+/* 两侧履带对应 5、6，后腿对应 7、8。零值表示实车尚未核验。
+ * 回绕周期要实测，不能只用 2*PMAX。实车表不能使用仿真惯量代入。 */
+#define YZ_TRACK_LOOPS {{0,0}, {0,0}}
+#define YZ_TRACK_WRAP_RAD {0,0}
+#define YZ_LEG_ANGLE_KP {0,0}
+
 /* 由四轮供电支路实测拟合。变量定义见 motion/yz_power.h，不能直接套用仿真值。 */
 #define YZ_WHEEL_IDLE_W   0.0f
 #define YZ_WHEEL_MOTION_W 0.0f

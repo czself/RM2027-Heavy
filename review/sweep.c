@@ -8,12 +8,13 @@
 #include <string.h>
 
 static unsigned times[2000], nt;
+static bool cascade;
 
 static void trial(const char *set, int mm, int sc, float kd, float load,
                   float cross, float exitgrip, unsigned pause)
 {
     YzSim s;
-    if (!yz_sim_init(&s, YZ_ALL, mm / 1000.0f)) exit(1);
+    if (!(cascade ? yz_sim_cascade : yz_sim_init)(&s, YZ_ALL, mm / 1000.0f)) exit(1);
     YzConfig cfg = s.motion.core.cfg;
     cfg.dm.track_kd = kd;
     if (!yz_motion_init(&s.motion, &cfg, &s.motion.tune)) exit(1);
@@ -75,8 +76,10 @@ static void trial(const char *set, int mm, int sc, float kd, float load,
            s.motion.reason, last, gx, gap, rx, vel, torque, s.now, pausephase);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    cascade = argc == 2 && !strcmp(argv[1], "--cascade");
+    if (argc > 1 && !cascade) return 2;
     puts("set,mm,sc,kd,load,cross,exit,pause,stage,reason,prev,guide_x_mm,gap_mm,rear_x_mm,speed,torque,ms,pause_stage");
     for (int h = 100; h <= 200; h += 50) {
         trial("legacy", h, h, 1.5f, 2.50f, 1, 1, 0);

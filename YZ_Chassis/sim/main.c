@@ -40,13 +40,26 @@ static void show(const YzSim *s)
            p->q[0]*57.29578f, p->pitch*57.29578f, p->guide_gap*1000);
 }
 
-static bool run(unsigned mm, uint8_t groups, FILE *csv)
+static void trace_axes(FILE *file, const YzSim *s)
+{
+    if (!file) return;
+    const YzChassis *c = &s->motion.core;
+    for (unsigned i = 0; i < (c->cfg.groups == YZ_ALL ? 8u : 4u); ++i) {
+        const YzAxis *a = i < 4 ? &c->wheel_axis[i] :
+                          i < 6 ? &c->track_axis[i-4] : &c->leg_axis[i-6];
+        fprintf(file, "%u,%s,%u,%.7f,%.7f,%.7f,%.8f\n", s->now, yz_stage_name(s->motion.stage),
+                i + 1, a->nominal, a->request, a->measured, a->angle_error);
+    }
+}
+
+static bool run(unsigned mm, uint8_t groups, FILE *csv, bool cascade)
 {
     YzSim s;
-    if (!yz_sim_init(&s, groups, mm / 1000.0f)) return false;
+    if (!(cascade ? yz_sim_cascade : yz_sim_init)(&s, groups, mm / 1000.0f)) return false;
     s.pilot.sb = mm ? YZ_UP : YZ_DOWN;
     s.pilot.sc = mm == 200 ? YZ_UP : (mm == 150 ? YZ_MIDDLE : YZ_DOWN);
-    if (csv) fputs("ms,stage,sa,sd,x_m,y_m,yaw_rad,vx_mps,vy_mps,yaw_radps,front_rise_m,"
+    if (csv && cascade) fputs("ms,stage,id,nominal_radps,target_radps,measured_radps,error_rad\n", csv);
+    else if (csv) fputs("ms,stage,sa,sd,x_m,y_m,yaw_rad,vx_mps,vy_mps,yaw_radps,front_rise_m,"
         "rear_x_m,rear_rise_m,pitch_rad,guide_x_m,guide_gap_m,left_q_rad,right_q_rad,"
         "left_nm,right_nm,stage_travel_m,fr_raw,fl_raw,rl_raw,rr_raw,left_pulley_radps,right_pulley_radps,"
         "rc_forward,rc_left,rc_yaw,rc_extend,wheel_demand_w,wheel_estimate_w,power_scale,"
@@ -82,12 +95,13 @@ static bool run(unsigned mm, uint8_t groups, FILE *csv)
             s.pilot.ch[0] = s.now >= 6700 && s.now < 8700 ? 660 : 0;
         }
         bool valid = yz_sim_tick(&s);
-        trace(csv, &s);
+        if (cascade) trace_axes(csv, &s);
+        else trace(csv, &s);
         if (mm && s.motion.stage != prev) show(&s);
         if (!valid || s.motion.stage == YZ_FAULT) {
             show(&s);
-            fprintf(stderr, "Simulation fault: reason=%d core=%d model_ok=%d\n",
-                    s.motion.reason, s.motion.core.state, valid);
+            fprintf(stderr, "Simulation fault: reason=%d core=%d angle_id=%u model_ok=%d\n",
+                    s.motion.reason, s.motion.core.state, s.motion.core.angle_fault_id, valid);
             return false;
         }
         const YzPlant *p = &s.plant;
@@ -116,8 +130,11 @@ int main(int argc, char **argv)
 {
     puts("YZ | offline kinematic test, no hardware I/O");
     bool ok;
-    if (argc == 1) ok = run(0, YZ_WHEELS, NULL) && run(0, YZ_ALL, NULL) &&
-        run(100, YZ_ALL, NULL) && run(150, YZ_ALL, NULL) && run(200, YZ_ALL, NULL) && yz_slalom(NULL);
+    const bool cascade = argc > 1 && !strcmp(argv[1], "--cascade");
+    if (cascade) { ++argv; --argc; }
+    if (argc == 1) ok = run(0, YZ_WHEELS, NULL, cascade) && run(0, YZ_ALL, NULL, cascade) &&
+        run(100, YZ_ALL, NULL, cascade) && run(150, YZ_ALL, NULL, cascade) &&
+        run(200, YZ_ALL, NULL, cascade) && yz_slalom(NULL, cascade);
     else {
         const bool slalom = !strcmp(argv[1], "slalom");
         const bool wheels = !strcmp(argv[1], "wheels");
@@ -128,13 +145,13 @@ int main(int argc, char **argv)
             mm = (unsigned)atoi(argv[2]);
             pos = 3;
         } else if (!slalom && !wheels && strcmp(argv[1], "drive")) {
-            fputs("Usage: yz_sim [wheels|drive|slalom [trace.csv] | step 100|150|200 [trace.csv]]\n", stderr);
+            fputs("Usage: yz_sim [--cascade] [wheels|drive|slalom [trace.csv] | step 100|150|200 [trace.csv]]\n", stderr);
             return 2;
         }
         if (argc > pos + 1) return 2;
         FILE *file = argc > pos ? fopen(argv[pos], "w") : NULL;
         if (argc > pos && !file) { perror(argv[pos]); return 2; }
-        ok = slalom ? yz_slalom(file) : run(mm, wheels ? YZ_WHEELS : YZ_ALL, file);
+        ok = slalom ? yz_slalom(file, cascade) : run(mm, wheels ? YZ_WHEELS : YZ_ALL, file, cascade);
         if (file) {
             if (ferror(file)) ok = false;
             if (fclose(file)) ok = false;

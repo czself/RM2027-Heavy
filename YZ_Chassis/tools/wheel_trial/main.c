@@ -4,25 +4,7 @@
 #error "Build the volatile trial separately with tools/wheel_trial/build.sh"
 #endif
 #include "stm32f407xx.h"
-#include "bench.h"
-#include <stddef.h>
-#include <stdint.h>
-typedef struct {
-    uint32_t ms, stage;
-    int16_t set[4], cmd[4], rpm[4], current[4];
-} Record;
-typedef struct {
-    uint32_t id, ms, gate, stage, reason, eligible, faults, phase;
-    uint32_t good, bad, lost, breaks, stamp, bits, uart, overflow;
-    uint32_t can, other, group, esr, btr, gpio, tx, failed;
-    uint32_t zero, drive, first, last, fired, ended, length, maxlag;
-    int32_t peak_cmd, peak_rpm, peak_i, start_enc, end_enc, smallest, largest, travel;
-    int32_t rc[4], peaks[4];
-    Wheel w[4];
-    Record data[750];
-} Report;
-_Static_assert(sizeof(Wheel) == 32 && sizeof(Record) == 40 && offsetof(Report, data) == 320,
-               "format");
+#include "report.h"
 static volatile Report logbuf __attribute__((section(".log")));
 static Bench b;
 static uint32_t pending, submitted, last_tx;
@@ -95,9 +77,14 @@ static void feedback(uint32_t ms)
     }
     if (!(f & CAN_RF0R_FMP0)) return;
     const CAN_FIFOMailBox_TypeDef *p = &CAN1->sFIFOMailBox[0];
-    uint32_t id = p->RIR >> 21, dlc = p->RDTR & 15u, a = p->RDLR, h = p->RDHR;
+    const uint32_t header = p->RIR;
+    uint32_t id = header >> 21, dlc = p->RDTR & 15u, a = p->RDLR, h = p->RDHR;
     CAN1->RF0R = CAN_RF0R_RFOM0;
     ++logbuf.can;
+    if (header & (CAN_RI0R_IDE | CAN_RI0R_RTR)) {
+        ++logbuf.other;
+        return;
+    }
     if (id < 0x201 || id > 0x204) {
         ++logbuf.other;
         if (id == 0x200 || id == 0x1ff || (id >= 5 && id <= 8)) {
@@ -113,16 +100,7 @@ static void feedback(uint32_t ms)
         b.faults |= 4;
         return;
     }
-    if (w->n) {
-        uint32_t gap = ms - w->stamp;
-        if (gap > w->gap) w->gap = gap;
-        if (gap > 5 && b.stage >= WAIT_SA && b.stage < ZERO) b.faults |= 8;
-        w->travel += ((q - w->angle + 4096) & 8191) - 4096;
-    }
-    ++w->n;
-    w->stamp = ms;
-    w->angle = q;
-    w->rpm = signed16(((a >> 16) & 255u) * 256u + (a >> 24));
+    bench_sample(&b, i, ms, q, signed16(((a >> 16) & 255u) * 256u + (a >> 24)));
     w->current = signed16((h & 255u) * 256u + ((h >> 8) & 255u));
     w->temp = (h >> 16) & 255u;
     if (b.stage == RUN || b.stage == ZERO) {
@@ -227,15 +205,8 @@ static void snapshot(uint32_t ms)
     if (b.fired_once && b.stage < LOCK) {
         logbuf.end_enc = b.w[0].angle;
         logbuf.travel = (int32_t)(b.w[0].travel - b.start_angle);
-        if ((b.stage == RUN || ms - b.since < 240) && !((ms - b.fired) % 16) &&
-            logbuf.length < 750) {
-            Record r = {.ms = ms, .stage = b.cycles * 100 + b.stage * 10 + b.direction};
-            for (unsigned j = 0; j < 4; ++j) {
-                r.set[j] = b.stage == RUN ? (int16_t)b.core.out.rotor_rpm[j] : 0;
-                r.cmd[j] = b.amps[j];
-                r.rpm[j] = b.w[j].rpm;
-                r.current[j] = b.w[j].current;
-            }
+        Record r;
+        if (logbuf.length < RECORDS && trial_record(&b, ms, &r)) {
             logbuf.data[logbuf.length] = r;
             __DMB();
             ++logbuf.length;
@@ -267,7 +238,7 @@ void start(void)
     for (unsigned i = 0; i < 8 && (CAN1->RF0R & 3); ++i)
         CAN1->RF0R = CAN_RF0R_RFOM0;
     CAN1->RF0R = CAN_RF0R_FOVR0;
-    logbuf.id = 0x595a4631u;
+    logbuf.id = LOG_ID;
     uint32_t base = DWT->CYCCNT, ms = 0, us = 0, next = 1000;
     for (;;) {
         const uint32_t elapsed = (DWT->CYCCNT - base) / 168u;

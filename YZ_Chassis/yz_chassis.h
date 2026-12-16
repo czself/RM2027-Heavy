@@ -2,6 +2,7 @@
 #define YZ_CHASSIS_H
 
 #include "yz_geometry.h"
+#include "yz_cascade.h"
 #include "Chassis_SpeedControl.h"
 #include "DM_ControlMode.h"
 #include <stdint.h>
@@ -36,6 +37,13 @@ typedef struct {
 } YzDmControl;
 
 typedef struct {
+    bool enabled;
+    YzPhaseTune wheel[WHEEL_COUNT], track[YZ_SIDES];
+    float track_wrap_rad[YZ_SIDES]; /* 反馈的实际回绕周期，不能由最大量程推定 */
+    float leg_kp[YZ_SIDES];         /* 角度误差到速度目标，1/s */
+} YzCascadeTune;
+
+typedef struct {
     uint8_t groups;     /* 已核对的组，可仅启用麦轮。零表示仅观察。 */
     MecanumWheel_InitTypeDef geometry;
     float wheel_reduction, max_rotor_rpm;
@@ -44,6 +52,7 @@ typedef struct {
     YzDm track[YZ_SIDES];
     YzLeg leg[YZ_SIDES];
     YzDmControl dm;
+    YzCascadeTune loops;
     float max_track_radps;     /* 4310 输出轴 */
     float leg_rate_radps;      /* 4340 输出轴 */
     uint32_t command_ms, feedback_ms, max_step_ms;
@@ -53,6 +62,7 @@ typedef struct {
     uint32_t stamp_ms;
     uint8_t groups;            /* 0 为明确停车，切换组先发一次停车 */
     bool estop;
+    bool capture_legs;         /* 暂停首拍把后腿斜坡原点切到实测位置 */
     ChassisVelocity_TypeDef body;
     float pulley_radps[YZ_SIDES]; /* 左右大带轮，前进为正 */
     float crank_rad[YZ_SIDES];    /* 左右曲柄的几何角 */
@@ -68,13 +78,14 @@ typedef struct {
 
 typedef struct {
     YzSample wheel[WHEEL_COUNT], track[YZ_SIDES], leg[YZ_SIDES];
+    YzEncoder encoder[WHEEL_COUNT];
     uint8_t dm_trip; /* 锁存首次异常帧的状态和非零设备号，显式停车才清除 */
 } YzFeedback;
 
 typedef enum {
     YZ_UNCONFIGURED, YZ_INVALID_CONFIG, YZ_NEED_STOP, YZ_IDLE, YZ_RUNNING,
     YZ_ESTOP, YZ_COMMAND_LOST, YZ_FEEDBACK_LOST, YZ_MOTOR_FAULT,
-    YZ_BAD_COMMAND, YZ_STEP_OVERRUN, YZ_LEG_LIMIT
+    YZ_BAD_COMMAND, YZ_STEP_OVERRUN, YZ_LEG_LIMIT, YZ_ANGLE_FAULT
 } YzState;
 
 typedef struct {
@@ -82,6 +93,7 @@ typedef struct {
     float rotor_rpm[WHEEL_COUNT];
     int16_t current[WHEEL_COUNT];   /* C620 原始单位 */
     float track_radps[YZ_SIDES], leg_rad[YZ_SIDES]; /* 驱动器坐标 */
+    float leg_wire_rad[YZ_SIDES], leg_wire_radps[YZ_SIDES]; /* MIT 串级分配 */
     int32_t neutral_ms[YZ_SIDES];  /* MIT 零速时，上、下中央码累计时间差 */
     ChassisVelocity_TypeDef measured; /* 平地轮速反算 */
 } YzOutput;
@@ -91,6 +103,8 @@ typedef struct {
     YzState state;
     YzOutput out;
     Chassis_SpeedControl_HandleTypeDef pi[WHEEL_COUNT];
+    YzAxis wheel_axis[WHEEL_COUNT], track_axis[YZ_SIDES], leg_axis[YZ_SIDES];
+    uint8_t angle_fault_id;
     uint32_t last_ms, barrier_ms, last_command_ms;
 } YzChassis;
 

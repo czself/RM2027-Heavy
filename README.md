@@ -2,11 +2,11 @@
 
 RoboMaster 2027 高校联盟赛 3v3 单底盘工程。使用一块 RoboMaster C 板（STM32F407IGH6），通过 CAN1 连接四个麦轮、两条前履带和两条后腿。ET08 遥控器通过 RF206S 接入 USART3。
 
-[底盘控制与接线](YZ_Chassis/README.md) · [上阶复核](review/README.md) · [标定表](YZ_Chassis/board/yz_calibration.h)
+[八电机串级与精度对照](review/precision.md) · [底盘控制与接线](YZ_Chassis/README.md) · [上阶复核](review/README.md) · [标定表](YZ_Chassis/board/yz_calibration.h)
 
 ## 当前状态
 
-支持平地移动、履带与后腿慢动、分阶段上台阶。仿真覆盖 100、150、200 mm 三档。实车带载上阶尚未验证。
+四轮速度 PI 已在架空和落地[低速短测](YZ_Chassis/tools/wheel_trial/README.md)中核对前进、后退、左转、右转。新版为八台电机分别计算角度纠偏与速度目标，已离线验证平地移动、慢动、绕桩和 100、150、200 mm 三档上阶。新版串级和带载上阶尚未实车验证。
 
 **默认静默监听。** 四轮、上阶和达妙共用反馈号三项核验开关均为 0。导轮承重和后轮登顶需要操作手分别确认。打滑时，电机反馈无法独立证明车轮已越过台沿。关停或故障失能会解除电机主动支撑。
 
@@ -19,10 +19,12 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j 2
 ctest --test-dir build --output-on-failure
 ./build/yz_sim drive
-./build/yz_sim step 200
+./build/yz_accuracy
+./build/yz_sim --cascade step 200 build/axes.csv
+python3 -B review/precision_view.py build/axes.csv build/axes.html
 ```
 
-生成平地、绕桩和三个高度的浏览器回放。
+打开 `build/axes.html` 查看八台电机的速度与角度误差。下列命令保留原控制器的整车回放，CSV 格式与串级逐轴曲线不同。
 
 ```sh
 ./build/yz_sim drive build/drive.csv
@@ -56,6 +58,7 @@ pio run -e cboard_yz_chassis -e cboard_yz_drive -j 2
 | C 板主循环 | [yz_main.c](YZ_Chassis/board/yz_main.c) |
 | 遥控和上阶控制 | [yz_radio.c](YZ_Chassis/motion/yz_radio.c)、[yz_motion.c](YZ_Chassis/motion/yz_motion.c) |
 | 麦轮控制与四连杆几何 | [yz_chassis.c](YZ_Chassis/yz_chassis.c)、[yz_geometry.c](YZ_Chassis/yz_geometry.c) |
+| 编码器展开、角度跟踪及逐轴对照 | [yz_cascade.c](YZ_Chassis/yz_cascade.c)、[accuracy.c](review/accuracy.c) |
 | 仿真和异常回归 | [sim](YZ_Chassis/sim)、[tests](YZ_Chassis/tests) |
 
 ## 来源与许可

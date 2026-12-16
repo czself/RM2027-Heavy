@@ -12,6 +12,8 @@ static YzRadio radio;
 static bool calibrated;
 static uint32_t tx_errors;
 static YzChassis *const chassis = &motion.core;
+/* 0 轮询，1..8 固定观测某台电机。只影响串口输出。 */
+volatile uint8_t yz_scope_motor;
 #else
 static YzChassis observer;
 static YzChassis *const chassis = &observer;
@@ -131,7 +133,7 @@ static void drain(CAN_HandleTypeDef *can, uint8_t bus)
 /* UART1 每次最多写一个字节，轮询时不等待发送完成。 */
 static void diagnostics(uint32_t now)
 {
-    static char line[176];
+    static char line[208];
     static unsigned pos, cursor;
 #ifdef YZ_DRIVE_BOARD
     static bool show_radio;
@@ -142,13 +144,34 @@ static void diagnostics(uint32_t now)
             huart1.Instance->DR = (uint8_t)line[pos++];
         return;
     }
-    if (now - last < 200) return;
+    if (now - last < 200) {
+#ifdef YZ_DRIVE_BOARD
+        static unsigned next_axis;
+        static uint32_t last_axis;
+        if (!calibrated || !chassis->cfg.loops.enabled || !chassis->out.active ||
+            now - last_axis < 20) return;
+        const unsigned count = chassis->out.active == YZ_ALL ? 8 : 4;
+        unsigned id = yz_scope_motor;
+        if (!id || id > count) id = next_axis++ % count + 1;
+        const YzAxis *a = id <= 4 ? &chassis->wheel_axis[id - 1] :
+                          id <= 6 ? &chassis->track_axis[id - 5] : &chassis->leg_axis[id - 7];
+        if (!a->active) return;
+        pos = 0;
+        last_axis = now;
+        snprintf(line, sizeof line,
+                 "YZ axis=%u ms=%lu e_urad=%ld nom_mradps=%ld ref_mradps=%ld fb_mradps=%ld\r\n",
+                 id, (unsigned long)a->stamp, (long)(a->angle_error * 1e6f),
+                 (long)(a->nominal * 1000), (long)(a->request * 1000),
+                 (long)(a->measured * 1000));
+#endif
+        return;
+    }
     last = now;
     pos = 0;
 #ifdef YZ_DRIVE_BOARD
     if (calibrated || (show_radio = !show_radio)) {
         snprintf(line, sizeof line,
-            "YZ tx=%u %s why=%u core=%u rc=%u sa=%u sb=%u sc=%u sd=%u xyw=%d,%d,%d leg=%d mW=%lu dm=0x%02x lag=%u miss=%x err=%lu\r\n",
+            "YZ tx=%u %s why=%u core=%u rc=%u sa=%u sb=%u sc=%u sd=%u xyw=%d,%d,%d leg=%d mW=%lu dm=0x%02x lag=%u angle=%u miss=%x err=%lu\r\n",
             (unsigned)calibrated, yz_stage_name(motion.stage), (unsigned)motion.reason,
             (unsigned)chassis->state,
             (unsigned)(radio.valid && now - radio.stamp_ms < YZ_RADIO_TIMEOUT_MS),
@@ -157,6 +180,7 @@ static void diagnostics(uint32_t now)
             (int)(radio.yaw * 100), (int)(radio.extend * 100),
             (unsigned long)(motion.power.estimated_w * 1000),
             (unsigned)feedback.dm_trip, (unsigned)motion.lagged_dm,
+            (unsigned)chassis->angle_fault_id,
             (unsigned)motion.missing_wheels, (unsigned long)tx_errors);
         return;
     }

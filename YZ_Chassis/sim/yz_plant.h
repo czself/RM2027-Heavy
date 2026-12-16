@@ -11,6 +11,7 @@ typedef struct {
 
 typedef struct {
     float rpm[WHEEL_COUNT], q[2], qdot[2], pulley[2], torque[2];
+    float rotor_counts[WHEEL_COUNT], track_angle[YZ_SIDES];
     bool enabled[4];
     int current[WHEEL_COUNT];
     ChassisVelocity_TypeDef speed;
@@ -35,12 +36,17 @@ typedef struct {
     uint8_t mute_wheel;     /* C620 ID 1..4 */
     bool stuck_leg, stuck_both, stalled, loose_track;
     bool stall_track, one_contact;
+    uint8_t stuck_wheel;    /* 仅卡住一个 C620，1..4 */
+    float wheel_load[WHEEL_COUNT]; /* 独立的反向负荷，折算为电流指令原始值 */
+    float leg_load_nm[YZ_SIDES];  /* 曲柄几何正向的外部力矩，仅用于仿真 */
     uint8_t mute_dm;        /* 5..8 之一，单台反馈中断 */
     float wheel_grip;
     float resistance_nm;    /* 接触时折算到每侧 4310 输出轴的阻力矩，只用于仿真 */
 } YzSim;
 
 bool yz_sim_init(YzSim *s, uint8_t groups, float height);
+/* 保留速度环基线作对照。此入口只向主机模型提供虚拟标定。 */
+bool yz_sim_cascade(YzSim *s, uint8_t groups, float height);
 void yz_sbus(const YzPilot *pilot, uint8_t packet[ET08_FRAME_BYTES]);
 bool yz_sim_tick(YzSim *s);
 bool yz_sim_support(const YzPlant *plant);

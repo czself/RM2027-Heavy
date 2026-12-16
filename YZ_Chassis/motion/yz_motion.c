@@ -138,7 +138,11 @@ static YzReason following(YzMotion *m, const YzFeedback *fb, uint32_t delta)
             m->last_ms - a->stamp_ms > cfg->feedback_ms ||
             m->last_ms - b->stamp_ms > cfg->feedback_ms) continue;
         const bool lag = fabsf(a->position_rad - out->leg_rad[i]) > m->tune.leg_lag_rad;
-        const bool slow = fabsf(b->speed - out->track_radps[i]) > m->tune.track_lag_radps;
+        /* 校正量不能掩盖名义轨迹跟不上，也不能绕开原来的电机余量保护。 */
+        const float baseline = cfg->loops.enabled ? m->core.track_axis[i].nominal
+                                                  : out->track_radps[i];
+        const bool slow = fmaxf(fabsf(b->speed - out->track_radps[i]),
+                                 fabsf(b->speed - baseline)) > m->tune.track_lag_radps;
         m->leg_ms[i] = lag ? m->leg_ms[i] + delta : 0;
         m->track_ms[i] = slow ? m->track_ms[i] + delta : 0;
         if (m->leg_ms[i] >= m->tune.lag_ms) {
@@ -394,6 +398,7 @@ static YzReason climb(YzMotion *m, const YzRadio *r, const YzFeedback *fb,
     if (m->stage == YZ_DONE) return YZ_OK;
     if (pause) {
         if (!m->paused) {
+            cmd->capture_legs = true;
             m->target[0] = q[0];
             m->target[1] = q[1];
         }
@@ -427,6 +432,7 @@ static YzReason climb(YzMotion *m, const YzRadio *r, const YzFeedback *fb,
         if ((m->stage == YZ_RETRACT || (m->stage == YZ_SETTLE && m->settled)) &&
             (!stopped || m->recheck_stop)) {
             if (!m->recheck_stop) {
+                cmd->capture_legs = true;
                 m->target[0] = q[0];
                 m->target[1] = q[1];
                 m->recheck_stop = true;

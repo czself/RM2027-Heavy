@@ -54,10 +54,10 @@ static float clearance(Point p, float yaw, Point marker)
     return hypotf(fmaxf(dx, 0), fmaxf(dy, 0)) + fminf(fmaxf(dx, dy), 0) - 0.05f;
 }
 
-bool yz_slalom(FILE *file)
+bool yz_slalom(FILE *file, bool cascade)
 {
     YzSim s;
-    if (!yz_sim_init(&s, YZ_ALL, 0)) return false;
+    if (!(cascade ? yz_sim_cascade : yz_sim_init)(&s, YZ_ALL, 0)) return false;
     const YzPlant *p = &s.plant;
     unsigned passed = 0;
     float progress = 0, travelled = 0, min_gap = 20, peak = 0;

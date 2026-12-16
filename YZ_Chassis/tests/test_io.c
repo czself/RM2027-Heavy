@@ -134,7 +134,8 @@ static bool poll_transport(bool send)
     return yz_io_poll(send, &idle, &(YzFeedback){0}) == YZ_OK;
 }
 
-enum Fault { DM_TRIP, LOST, BAD, DISABLE, GAP, STICK, RECENTRED, DOUBLE, PENDING, LATE };
+enum Fault { DM_TRIP, LOST, BAD, DISABLE, GAP, STICK, RECENTRED, DOUBLE, PENDING, LATE,
+             ANGLE_GAP, OLD_LEG };
 
 static void mid_batch(enum Fault fault, bool starting)
 {
@@ -154,6 +155,15 @@ static void mid_batch(enum Fault fault, bool starting)
     m.core.state = starting ? YZ_IDLE : YZ_RUNNING;
     m.core.out.active = starting ? 0 : YZ_ALL;
     YzFeedback fb = {0};
+    if (fault == ANGLE_GAP || fault == OLD_LEG) {
+        m.core.cfg.loops.enabled = true;
+        for (unsigned i = 0; i < WHEEL_COUNT; ++i) {
+            fb.encoder[i].valid = true;
+            fb.wheel[i].stamp_ms = tick;
+        }
+        for (unsigned i = 0; i < YZ_SIDES; ++i)
+            fb.track[i].stamp_ms = fb.leg[i].stamp_ms = tick;
+    }
     const unsigned ids[] = {0x200, 5, 7, 6, 8};
     YzPreview q = {.count = 5, .serial_master_zero = true};
     for (unsigned i = 0; i < 5; ++i) {
@@ -190,6 +200,8 @@ static void mid_batch(enum Fault fault, bool starting)
         break;
     case GAP: tick += YZ_RADIO_TIMEOUT_MS; break;
     case LATE: tick += YZ_TICK_MS; expected = YZ_OK; break;
+    case ANGLE_GAP: ++fb.encoder[2].epoch; expected = YZ_RX_FAULT; break;
+    case OLD_LEG: fb.leg[1].stamp_ms -= YZ_PHASE_MAX_AGE_MS + 1; expected = YZ_RX_FAULT; break;
     }
     if (fault != DM_TRIP && fault != GAP && fault != LATE)
         HAL_UARTEx_RxEventCallback(&huart3, fault == DOUBLE || fault == RECENTRED ? 50 : 25);
@@ -390,7 +402,9 @@ int main(void)
         mid_batch(fault, true);
         if (fault != STICK && fault != RECENTRED) mid_batch(fault, false);
     }
-    puts("18 mid-batch faults/deadlines checked, no stale commands submitted");
+    mid_batch(ANGLE_GAP, false);
+    mid_batch(OLD_LEG, false);
+    puts("20 mid-batch faults/deadlines checked, no stale commands submitted");
     timing(150, true);
     timing(900, false);
     printf("YZ USART3 DMA and bxCAN: %u checks passed\n", checks);

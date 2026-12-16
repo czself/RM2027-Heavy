@@ -159,6 +159,19 @@ static YzReason check_command(const YzMotion *m, const YzFeedback *fb, uint32_t 
     /* 失能和零电流帧在失联后仍要发。 */
     if (m->stage != YZ_STARTING && m->core.state != YZ_RUNNING) return YZ_OK;
     if (m->core.cfg.groups == YZ_ALL && fb->dm_trip) return YZ_DM_FAULT;
+    /* 批次是逐个邮箱提交的。中途出现断档时，不把计算时的旧命令继续发完。
+     * 启动阶段尚未收到使能后的反馈，停机批次亦不得被此检查挡住。 */
+    if (m->core.cfg.loops.enabled && m->core.state == YZ_RUNNING) {
+        for (unsigned i = 0; i < WHEEL_COUNT; ++i) {
+            if (!fb->encoder[i].valid || fb->encoder[i].epoch != m->core.wheel_axis[i].epoch ||
+                now - fb->wheel[i].stamp_ms > YZ_PHASE_MAX_AGE_MS) return YZ_RX_FAULT;
+        }
+        if (m->core.cfg.groups == YZ_ALL) {
+            for (unsigned i = 0; i < YZ_SIDES; ++i)
+                if (now - fb->track[i].stamp_ms > YZ_PHASE_MAX_AGE_MS ||
+                    now - fb->leg[i].stamp_ms > YZ_PHASE_MAX_AGE_MS) return YZ_RX_FAULT;
+        }
+    }
     const YzRadio r = live;
     if (!r.valid || now - r.stamp_ms >= YZ_RADIO_TIMEOUT_MS) return YZ_LINK;
     if (!r.enabled || r.breaks != m->breaks || r.mode != m->mode ||

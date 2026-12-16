@@ -79,6 +79,19 @@ bool yz_sim_init(YzSim *s, uint8_t groups, float height)
            yz_bind(&s->devices, &cfg, &s->bus[0], &s->bus[1]);
 }
 
+bool yz_sim_cascade(YzSim *s, uint8_t groups, float height)
+{
+    if (!yz_sim_init(s, groups, height)) return false;
+    YzConfig cfg = s->motion.core.cfg;
+    /* 履带内环模型 Kd/J 约 83 /s。外环取 22 /s，减小 16 位角度量化
+     * 对速度和力矩的扰动。仅为仿真比较值，实车表保持未标定。 */
+    cfg.loops = (YzCascadeTune){.enabled = true,
+        .wheel = {{8,.25f}, {8,.25f}, {8,.25f}, {8,.25f}},
+        .track = {{22,1.4f}, {22,1.4f}}, .track_wrap_rad = {25,25},
+        .leg_kp = {90,90}};
+    return yz_motion_init(&s->motion, &cfg, &s->motion.tune);
+}
+
 static unsigned encode(float value, float range, unsigned peak)
 {
     return (unsigned)lroundf((clamp(value/range, -1, 1) + 1) * 0.5f * peak);
@@ -87,22 +100,28 @@ static unsigned encode(float value, float range, unsigned peak)
 static bool feedback(YzSim *s)
 {
     const YzChassis *c = &s->motion.core;
-    const YzPlant *p = &s->plant;
+    YzPlant *p = &s->plant;
     for (unsigned i = 0; i < WHEEL_COUNT; ++i) {
+        /* 用独立转子模型或外部动力学回写的速度，不能用控制器目标生成角度。
+         * 反馈断开期间物理位置仍继续变化。 */
+        p->rotor_counts[i] = fmodf(p->rotor_counts[i] + p->rpm[i] *
+                                   (DT * YZ_COUNTS / 60.0f), YZ_COUNTS);
+        const uint16_t angle = (uint16_t)lroundf(p->rotor_counts[i]) & (YZ_COUNTS - 1);
         if (s->mute_wheel == i + 1) continue;
         const uint16_t raw = (uint16_t)lroundf(p->rpm[i]);
         YzFrame f = {.bus = 1, .dlc = 8, .id = 0x201 + i,
-            .data = {0, 1, (uint8_t)(raw >> 8), (uint8_t)raw}};
+            .data = {(uint8_t)(angle >> 8), (uint8_t)angle, (uint8_t)(raw >> 8), (uint8_t)raw}};
         if (!yz_receive(c, &s->fb, &f, s->now)) return false;
     }
     if (c->cfg.groups != YZ_ALL) return true;
     for (unsigned j = 0; j < 4; ++j) {
-        if (s->mute_dm == j + 5) continue;
         const unsigned i = j % 2;
         const bool leg = j >= 2;
         const int sign = i ? -1 : 1;
+        if (!leg) p->track_angle[i] = remainderf(p->track_angle[i] - 2 * sign * p->pulley[i] * DT, 25);
+        if (s->mute_dm == j + 5) continue;
         const float motor = (i ? -0.25f : 0.17f) + sign * p->q[i];
-        unsigned pos = encode(leg ? motor : 0, 12.5f, 65535);
+        unsigned pos = encode(leg ? motor : p->track_angle[i], 12.5f, 65535);
         unsigned v = encode(leg ? sign * p->qdot[i] : -2 * sign * p->pulley[i], leg ? 10 : 30, 4095);
         unsigned tq = encode(leg ? 0 : -sign * p->torque[i], leg ? 28 : 10, 4095);
         unsigned status = p->enabled[j] ? 1 : 0;
@@ -124,7 +143,7 @@ static bool mit_step(YzSim *s, unsigned j, const uint8_t *b)
     const unsigned pos = 256u * b[0] + b[1], vel = 16u * b[2] + (b[3] >> 4);
     const unsigned kp = 256u * (b[3] & 15u) + b[4], kd = 16u * b[5] + (b[6] >> 4);
     const unsigned tq = 256u * (b[6] & 15u) + b[7];
-    if (!kd || (leg ? (!kp || vel != 2047) : (kp || pos != 32767))) return false;
+    if (!kd || (leg ? !kp : (kp || pos != 32767))) return false;
     if (tq != 2047 && (leg || tq != 2048 || vel != 2047)) return false;
     /* 先减去中点，避免单精度下正负半格不对称。 */
     const float x = (2 * (int)pos - 65535) * (12.5f / 65535.0f);
@@ -133,11 +152,12 @@ static bool mit_step(YzSim *s, unsigned j, const uint8_t *b)
     const float k = kp * (500.0f / 4095.0f), d = kd * (5.0f / 4095.0f);
     YzPlant *p = &s->plant;
     if (leg) {
+        if (fabsf(v) > .60f) return false;
         const float goal = sign * (x - (i ? -0.25f : 0.17f));
         if (goal < -1.825f || goal > -0.742f) return false;
         const float u = k * (goal - p->q[i]) + d * (sign * v - p->qdot[i]) + sign * ff;
         const float inertia = i ? 0.0065f : 0.006f;
-        p->qdot[i] += DT * clamp(u, -28, 28) / inertia;
+        p->qdot[i] += DT * (clamp(u, -28, 28) + s->leg_load_nm[i]) / inertia;
         if (s->stuck_both || (s->stuck_leg && i)) p->qdot[i] = 0;
         p->q[i] += DT * p->qdot[i];
         return p->q[i] >= -1.825f && p->q[i] <= -0.742f;
@@ -290,7 +310,9 @@ static bool physics(YzSim *s)
     for (unsigned i = 0; i < 4; ++i) {
         /* 有粘性阻尼的一阶转子模型。两个常数仅用于闭环回归。 */
         p->rpm[i] += DT * (20 * p->current[i] - 8 * p->rpm[i]);
-        if (s->stalled) p->rpm[i] = 0;
+        if (s->wheel_load[i] > 0)
+            p->rpm[i] = copysignf(fmaxf(0, fabsf(p->rpm[i]) - DT * 20 * s->wheel_load[i]), p->rpm[i]);
+        if (s->stalled || s->stuck_wheel == i + 1) p->rpm[i] = 0;
         const float sign = (i == 0 || i == 3) ? -1 : 1;
         w[i] = sign * p->rpm[i] * R / (4 * YZ_RADPS_TO_RPM * YZ_P19_REDUCTION);
     }

@@ -3,8 +3,10 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 static unsigned checks, failures;
+static bool cascade;
 #define REQUIRE(test) do { if (!(test)) { \
     fprintf(stderr, "fixture failed on line %d: %s\n", __LINE__, #test); exit(2); } } while (0)
 
@@ -45,7 +47,7 @@ static void begin(YzSim *s, YzSwitch height)
 
 static void start(YzSim *s, YzSwitch height)
 {
-    REQUIRE(yz_sim_init(s, YZ_ALL, yz_step_height(height)));
+    REQUIRE((cascade ? yz_sim_cascade : yz_sim_init)(s, YZ_ALL, yz_step_height(height)));
     begin(s, height);
 }
 
@@ -203,10 +205,22 @@ static void paused_travel(void)
            "fresh pause and resume did not re-qualify");
 
     /* A slow rollback is dangerous even when total forward travel is still positive. */
-    start(&s, YZ_UP);
-    run(&s, 700);
-    for (unsigned j = 0; j < 80; ++j) roll(&s, -.05f, false);
-    expect(&s, s.motion.reason == YZ_TRAVEL, "rollback within positive stage odometry");
+    for (unsigned offset = 0; offset <= 80; offset += 80) {
+        start(&s, YZ_UP);
+        run(&s, 700 + offset);
+        const uint32_t begin_ms = s.now;
+        for (unsigned j = 0; j < 80 && s.motion.stage != YZ_FAULT; ++j)
+            roll(&s, -.05f, false);
+        /* In the first phase the 300 ms net wheel travel check trips at 200 ms,
+         * one tick before the 10 mm body rollback. Test both guards independently. */
+        const bool wheel_first = cascade && !offset;
+        const bool trigger = wheel_first ?
+            s.motion.reason == YZ_CONTROL && s.motion.core.state == YZ_ANGLE_FAULT &&
+                s.motion.core.angle_fault_id == 1 :
+            s.motion.reason == YZ_TRAVEL;
+        expect(&s, trigger && s.motion.stage == YZ_FAULT && !s.motion.core.out.active &&
+                   s.now - begin_ms <= 204, "rollback within positive stage odometry");
+    }
 
     before_confirm(&s, false);
     for (unsigned j = 0; j < 2000; ++j) roll(&s, j % 2 ? .002f : -.002f, false);
@@ -278,7 +292,7 @@ static void loads_and_slip(void)
         for (unsigned k = 0; k < sizeof cases / sizeof *cases; ++k) {
             YzSim s;
             const YzSwitch sc = (YzSwitch)h;
-            REQUIRE(yz_sim_init(&s, YZ_ALL, yz_step_height(sc)));
+            REQUIRE((cascade ? yz_sim_cascade : yz_sim_init)(&s, YZ_ALL, yz_step_height(sc)));
             YzConfig cfg = s.motion.core.cfg;
             cfg.dm.track_kd = cases[k].kd;
             REQUIRE(yz_motion_init(&s.motion, &cfg, &s.motion.tune));
@@ -309,8 +323,10 @@ static void loads_and_slip(void)
     }
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    cascade = argc == 2 && !strcmp(argv[1], "--cascade");
+    if (argc > 1 && !cascade) return 2;
     stop_edges();
     paused_travel();
     lost_contact();

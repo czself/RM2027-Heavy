@@ -40,6 +40,7 @@ compile_commands.json
 /yz_calibrate
 /yz_*_test
 /yz_sweep
+/yz_accuracy
 /yz_input_comparison
 /Debug/
 /Release/

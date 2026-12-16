@@ -1,4 +1,5 @@
 #include "board/yz_profile.h"
+#include "board/yz_calibration.h"
 #include "bench.h"
 #include <math.h>
 
@@ -13,7 +14,37 @@ bool bench_init(Bench *b)
     cfg.wheel_pi.CurrentLimit = CAP;
     cfg.feedback_ms = 6;
     cfg.max_step_ms = 5;
+#ifdef YZ_TRIAL_CASCADE
+    cfg.loops = (YzCascadeTune){.enabled = true, .wheel = YZ_WHEEL_LOOPS};
+#endif
     return yz_init(&b->core, &cfg) == YZ_NEED_STOP;
+}
+
+/* 每一帧更新原始行程和独立的串级反馈，不能只在 4 ms 控制拍采一次角度。 */
+void bench_sample(Bench *b, unsigned i, uint32_t ms, unsigned angle, int rpm)
+{
+    if (i >= 4 || angle >= YZ_COUNTS) {
+        b->faults |= 4;
+        return;
+    }
+    Wheel *w = &b->w[i];
+    const bool armed = b->stage >= WAIT_SA && b->stage < ZERO;
+    const uint32_t gap = ms - w->stamp;
+    if (b->core.cfg.loops.enabled) {
+        YzEncoder *e = &b->encoder[i];
+        const uint32_t epoch = e->epoch;
+        yz_count_rotor(e, angle, gap, 620);
+        if (armed && (!e->valid || e->epoch != epoch)) b->faults |= 2048;
+    }
+    if (w->n) {
+        if (gap > w->gap) w->gap = gap;
+        if (gap > 5 && armed) b->faults |= 8;
+        w->travel += ((angle - w->angle + 4096) & 8191) - 4096;
+    }
+    ++w->n;
+    w->stamp = ms;
+    w->angle = angle;
+    w->rpm = rpm;
 }
 static bool sane(const Wheel *w, uint32_t now)
 {
@@ -229,10 +260,12 @@ void bench_step(Bench *b, uint32_t now, bool request)
     else
         c.body.YawRadps = r->yaw * .40f * ramp;
     YzFeedback fb = {0};
-    for (unsigned i = 0; i < 4; ++i)
+    for (unsigned i = 0; i < 4; ++i) {
         fb.wheel[i] = (YzSample){.stamp_ms = b->w[i].stamp, .speed = b->w[i].rpm, .valid = true};
+        fb.encoder[i] = b->encoder[i];
+    }
     if (yz_step(&b->core, now, &c, &fb) != YZ_RUNNING) {
-        finish(b, now, HARDWARE);
+        finish(b, now, b->core.state == YZ_ANGLE_FAULT ? ANGLE : HARDWARE);
         return;
     }
     for (unsigned i = 0; i < 4; ++i) {

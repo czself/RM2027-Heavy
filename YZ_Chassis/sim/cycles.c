@@ -7,7 +7,11 @@ static YzSim s;
 
 int yz_cycle_init(void)
 {
+#ifdef YZ_TEST_CASCADE
+    return yz_sim_cascade(&s, YZ_ALL, 0.2f);
+#else
     return yz_sim_init(&s, YZ_ALL, 0.2f);
+#endif
 }
 
 static int tick(void)

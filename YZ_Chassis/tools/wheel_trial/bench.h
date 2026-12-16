@@ -33,6 +33,7 @@ typedef struct {
 typedef struct {
     YzRadio radio;
     Wheel w[4];
+    YzEncoder encoder[4];
     YzChassis core;
     int16_t amps[4];
     int direction, intents;
@@ -44,6 +45,7 @@ typedef struct {
     bool fired_once, eligible;
 } Bench;
 bool bench_init(Bench *b);
+void bench_sample(Bench *b, unsigned i, uint32_t ms, unsigned angle, int rpm);
 void bench_step(Bench *b, uint32_t now, bool request);
 void finish(Bench *b, uint32_t now, enum Reason why);
 uint32_t pair(int x, int y);

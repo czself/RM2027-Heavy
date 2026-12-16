@@ -1,4 +1,4 @@
-#include "bench.h"
+#include "report.h"
 #include "yz_plant.h"
 #include "field_samples.h"
 #include <stdlib.h>
@@ -12,10 +12,12 @@
             exit(1);                                                                               \
         }                                                                                          \
     } while (0)
+static Report report = {.id = LOG_ID};
+
 static void run(int test, int offset)
 {
     Bench b;
-    unsigned t = 0, seen[4] = {0};
+    unsigned t = 0, seen[4] = {0}, corrected = 0;
     CHECK(bench_init(&b));
     float v[4] = {0};
     for (t = 0; t < 14500; ++t) {
@@ -25,12 +27,12 @@ static void run(int test, int offset)
         int dur = seq < 0 ? 0 : seq % 2400;
         for (int i = 0; i < 4; ++i) {
             Wheel *w = &b.w[i];
-            ++w->n;
-            w->stamp = now;
             w->temp = 22;
             v[i] += .003f * (b.amps[i] - v[i] * (b.amps[i] ? 1.4f : 6.5f));
-            w->rpm = (int)v[i];
-            w->travel += (int)(v[i] * .13653f);
+            if (test == 16 && i == 2) v[i] = 0;
+            unsigned q = w->angle + (int)(v[i] * .13653f);
+            if (test == 15 && t == 2300 && i == 3) q += 4096;
+            bench_sample(&b, i, now, q & 8191, (int)v[i]);
         }
         if (t >= 2300) {
             if (test == 1) b.w[1].stamp = now - 10;
@@ -54,8 +56,18 @@ static void run(int test, int offset)
             yz_radio_feed(&b.radio, raw, 25, now);
         }
         bench_step(&b, now, t == 800 && test != 12);
+        if (!test) {
+            Record sample;
+            if (trial_record(&b, now, &sample)) {
+                CHECK(report.length < RECORDS);
+                report.data[report.length++] = sample;
+            }
+        }
         for (int i = 0; i < 4; ++i) {
             int cmd = b.amps[i];
+            const YzAxis *axis = b.core.wheel_axis + i;
+            if (b.stage == RUN && axis->active && axis->nominal != axis->request)
+                corrected |= 1u << i;
             CHECK(abs(cmd) <= CAP);
             if (!cmd) continue;
             CHECK(b.stage == RUN && b.radio.valid && b.radio.enabled);
@@ -66,6 +78,9 @@ static void run(int test, int offset)
             seen[which] |= 1u << i;
         }
         if (test == 12) CHECK(!b.cycles);
+        if (test == 15 && t >= 2300) CHECK(b.stage >= ZERO && (b.faults & 2048));
+        if (test == 16 && t >= 2400) CHECK(b.stage >= ZERO && b.reason == ANGLE &&
+                                            b.core.angle_fault_id == 3);
         if (test > 0 && test < 12 && t >= 2800) CHECK(b.stage >= ZERO);
     }
     if (test > 0 && test < 12) {
@@ -76,6 +91,11 @@ static void run(int test, int offset)
         CHECK(b.stage == LOCK && b.reason == (unsigned)expected[test]);
     } else if (!test || test == 13) {
         CHECK(b.cycles == 4 && b.stage == LOCK);
+#ifdef YZ_TRIAL_CASCADE
+        CHECK(corrected == 15);
+#else
+        CHECK(!corrected);
+#endif
         for (int i = 0; i < 4; ++i)
             CHECK(seen[i] == 15);
     }
@@ -96,11 +116,9 @@ static void floor_sequence(int offset)
         unsigned dir = order[n];
         for (unsigned i = 0; i < 4; ++i) {
             Wheel *w = &b.w[i];
-            ++w->n;
-            w->stamp = now;
             w->temp = 20;
-            w->rpm = b.amps[i] / 4;
-            w->travel += w->rpm / 8;
+            const int rpm = b.amps[i] / 4;
+            bench_sample(&b, i, now, (w->angle + rpm / 8) & 8191, rpm);
         }
         if (t % 14 == 0) {
             YzPilot p = {.sa = t >= 1000, .sb = YZ_DOWN, .sc = YZ_DOWN};
@@ -121,8 +139,13 @@ static void floor_sequence(int offset)
     CHECK(seen == 63 && b.stage == LOCK && b.reason == NORMAL);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "--sample")) {
+        run(0, -3000);
+        return fwrite(&report, sizeof report, 1, stdout) != 1;
+    }
+    if (argc != 1) return 2;
     for (int x = -32768; x < 32768; ++x) {
         int y = -(int)(x / 2);
         uint32_t packed = pair(x, y);
@@ -136,10 +159,20 @@ int main(void)
             return 2;
     }
     for (int i = 0; i <= 13; ++i) {
+        report.length = 0;
         run(i, 0);
+        report.length = 0;
         run(i, -3000);
     }
     floor_sequence(0);
     floor_sequence(-3000);
+#ifdef YZ_TRIAL_CASCADE
+    for (int i = 15; i <= 16; ++i) {
+        run(i, 0);
+        run(i, -3000);
+    }
+    puts("PASS: 34 cascade trials, all four angle corrections, discontinuity and stalled rotor");
+#else
     puts("PASS: 30 trial cases, six-move limit, shutdown, guard faults, wrap-around, CAN pairing");
+#endif
 }

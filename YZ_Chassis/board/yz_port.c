@@ -105,9 +105,36 @@ static bool track_frame(YzFrame *f, const YzChassis *c, unsigned i)
     return true;
 }
 
+/* 零速和零前馈在 12 位双极编码中都有半格偏置。以实际帧反算静止
+ * 平衡点，同时约束位置码和该平衡点。仅允许补偿端点附近的量化误差。 */
+static bool leg_equilibrium(uint8_t *b, const DM_MITRangeTypeDef *r, float lo, float hi)
+{
+    const unsigned raw_pos = 256u * b[0] + b[1];
+    const unsigned raw_v = 16u * b[2] + (b[3] >> 4);
+    const unsigned raw_t = 256u * (b[6] & 15u) + b[7];
+    const float kp = (256u * (b[3] & 15u) + b[4]) * (500.0f / 4095);
+    const float kd = (16u * b[5] + (b[6] >> 4)) * (5.0f / 4095);
+    if (!(kp > 0 && kd > 0)) return false;
+    const float v = (2 * (int)raw_v - 4095) * (r->VelocityMaxRadps / 4095);
+    const float ff = (2 * (int)raw_t - 4095) * (r->TorqueMaxNm / 4095);
+    const float shift = (kd * v + ff) / kp;
+    for (int n = 0; n <= 2; ++n) {
+        const int code = (int)raw_pos + (shift < 0 ? n : -n);
+        if (code < 0 || code > 65535) return false;
+        const float p = (2 * code - 65535) * (r->PositionMaxRad / 65535);
+        if (p >= lo && p <= hi && p + shift >= lo && p + shift <= hi) {
+            b[0] = (uint8_t)(code >> 8);
+            b[1] = (uint8_t)code;
+            return true;
+        }
+    }
+    return false;
+}
+
 static bool leg_frame(YzFrame *f, const YzChassis *c, unsigned i)
 {
-    const float pos = c->out.leg_rad[i];
+    const bool cascade = c->cfg.loops.enabled;
+    const float pos = cascade ? c->out.leg_wire_rad[i] : c->out.leg_rad[i];
     if (!isfinite(pos)) return false;
     if (c->cfg.dm.leg_mode == DM_MODE_POSITION_VELOCITY) {
         memcpy(f->data, &pos, 4);
@@ -124,7 +151,18 @@ static bool leg_frame(YzFrame *f, const YzChassis *c, unsigned i)
     const float bin = 2.0f * l->dm.range.PositionMaxRad / 65535.0f;
     DM_MITCommandTypeDef cmd = {.PositionRad = fminf(hi - bin, fmaxf(lo + bin, pos)),
                                 .Kp = c->cfg.dm.leg_kp, .Kd = c->cfg.dm.leg_kd};
-    return DM_EncodeMIT(&l->dm.range, &cmd, f->data);
+    if (cascade) {
+        const float v = c->out.leg_wire_radps[i];
+        const float max = c->cfg.leg_rate_radps;
+        if (!c->leg_axis[i].active || !isfinite(v) || fabsf(v) > max ||
+            !(c->out.leg_rad[i] >= lo && c->out.leg_rad[i] <= hi)) return false;
+        const float step = 2 * l->dm.range.VelocityMaxRadps / 4095.0f;
+        cmd.PositionRad = fminf(hi - bin, fmaxf(lo + bin, pos + .5f * bin));
+        /* 截断编码前加半格，端点内缩保留一格。静止保持原始中央码。 */
+        if (v != 0) cmd.VelocityRadps = fmaxf(-max + step, fminf(max, v + .5f * step));
+    }
+    return DM_EncodeMIT(&l->dm.range, &cmd, f->data) &&
+           (!cascade || leg_equilibrium(f->data, &l->dm.range, lo, hi));
 }
 
 bool yz_preview(YzPreview *view, const YzDevices *dev, const YzChassis *c)

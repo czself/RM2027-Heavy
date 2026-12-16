@@ -4,12 +4,15 @@
 
 ```sh
 ./build/yz_sweep > build/sweep.csv
+./build/yz_sweep --cascade > build/sweep-cascade.csv
 ./build/yz_input_comparison
 ```
 
 ## 工况扫描
 
 [sweep.c](sweep.c) 逐档扫描履带阻力、打滑、台阶高度和暂停恢复。每次试验重新建立虚拟底盘，并验证计划的暂停确实发生。输出的 378 行工况包含重复的基准条件，不能用总行数代替通过数。
+
+两份扫描各有 378 行。暂停点按各自轨迹的进度采样，时刻可能不同。串级版的标准高度、失效分布和六个变化场景见[逐轴对照](precision.md)。下面的人工误确认对照使用原控制器。
 
 - `mm` 和 `sc` 分别为模拟台阶高度与所选档位，单位为 mm。
 - `cross` 和 `exit` 表示两段实际位移相对于轮程的比例。

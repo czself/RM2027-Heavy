@@ -10,8 +10,11 @@ set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 include(CTest)
 add_subdirectory(YZ_Chassis)
 
-# Offline comparisons. Neither program is part of the C board firmware.
-foreach(example sweep input_comparison)
+# Offline comparisons, excluded from the C board firmware.
+foreach(example sweep input_comparison accuracy)
     add_executable(yz_${example} review/${example}.c)
     target_link_libraries(yz_${example} PRIVATE yz_plant)
 endforeach()
+if(BUILD_TESTING)
+    add_test(NAME cascade_accuracy COMMAND yz_accuracy)
+endif()

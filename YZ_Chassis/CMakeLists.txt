@@ -5,7 +5,7 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
 
 add_library(yz_chassis STATIC
-    yz_geometry.c yz_can.c yz_chassis.c
+    yz_geometry.c yz_can.c yz_chassis.c yz_cascade.c
     motion/yz_radio.c motion/yz_motion.c motion/yz_power.c
     ../RC_Control_Computation/ET08.c
     ../Wheel_kinematics/MecanumWheel.c
@@ -41,6 +41,9 @@ if(YZ_CYCLES)
     set_target_properties(yz_chassis yz_port yz_plant PROPERTIES POSITION_INDEPENDENT_CODE ON)
     add_library(yz_cycles SHARED sim/cycles.c)
     target_link_libraries(yz_cycles PRIVATE yz_plant)
+    add_library(yz_cycles_cascade SHARED sim/cycles.c)
+    target_compile_definitions(yz_cycles_cascade PRIVATE YZ_TEST_CASCADE)
+    target_link_libraries(yz_cycles_cascade PRIVATE yz_plant)
 endif()
 
 include(CTest)
@@ -74,12 +77,26 @@ if(BUILD_TESTING)
     target_include_directories(yz_trial_test PRIVATE tests)
     target_link_libraries(yz_trial_test PRIVATE yz_plant)
     add_test(NAME wheel_trial COMMAND yz_trial_test)
+    add_executable(yz_trial_cascade_test tools/wheel_trial/check.c tools/wheel_trial/bench.c)
+    target_compile_definitions(yz_trial_cascade_test PRIVATE YZ_TRIAL_CASCADE)
+    target_include_directories(yz_trial_cascade_test PRIVATE tests)
+    target_link_libraries(yz_trial_cascade_test PRIVATE yz_plant)
+    add_test(NAME wheel_trial_cascade COMMAND yz_trial_cascade_test)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME wheel_trial_log COMMAND ${Python3_EXECUTABLE} -B
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_trial_log.py
+            $<TARGET_FILE:yz_trial_test> $<TARGET_FILE:yz_trial_cascade_test>)
+    endif()
     add_executable(yz_drive_test tests/test_drive.c)
     target_link_libraries(yz_drive_test PRIVATE yz_plant)
     add_test(NAME drive_profile COMMAND yz_drive_test)
+    add_executable(yz_cascade_test tests/test_cascade.c)
+    target_link_libraries(yz_cascade_test PRIVATE yz_plant)
+    add_test(NAME cascade_faults COMMAND yz_cascade_test)
     add_executable(yz_disturbance_test tests/test_step_disturbances.c)
     target_link_libraries(yz_disturbance_test PRIVATE yz_plant)
     add_test(NAME step_disturbances COMMAND yz_disturbance_test)
+    add_test(NAME cascade_disturbances COMMAND yz_disturbance_test --cascade)
     add_executable(yz_mit_test tests/test_mit.c)
     target_link_libraries(yz_mit_test PRIVATE yz_plant)
     add_test(NAME mit_control COMMAND yz_mit_test)
@@ -100,12 +117,17 @@ if(BUILD_TESTING)
     add_test(NAME wheels_only COMMAND yz_sim wheels)
     add_test(NAME drive COMMAND yz_sim drive)
     add_test(NAME slalom COMMAND yz_sim slalom)
+    add_test(NAME cascade_drive COMMAND yz_sim --cascade drive)
+    add_test(NAME cascade_slalom COMMAND yz_sim --cascade slalom)
     if(YZ_CYCLES)
         find_package(Python3 REQUIRED COMPONENTS Interpreter)
         add_test(NAME three_cycles COMMAND ${Python3_EXECUTABLE} -B
             ${CMAKE_CURRENT_SOURCE_DIR}/tools/cycles.py $<TARGET_FILE:yz_cycles>)
+        add_test(NAME cascade_cycles COMMAND ${Python3_EXECUTABLE} -B
+            ${CMAKE_CURRENT_SOURCE_DIR}/tools/cycles.py $<TARGET_FILE:yz_cycles_cascade>)
     endif()
     foreach(h 100 150 200)
         add_test(NAME step_${h} COMMAND yz_sim step ${h})
+        add_test(NAME cascade_step_${h} COMMAND yz_sim --cascade step ${h})
     endforeach()
 endif()
