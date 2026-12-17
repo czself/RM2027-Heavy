@@ -96,6 +96,7 @@ YzState yz_init(YzChassis *c, const YzConfig *cfg)
             return c->state;
     }
     if (!valid_loops(cfg)) return c->state;
+    c->drive_limit_rpm = cfg->sc_speed ? YZ_RPM_MAX : cfg->max_rotor_rpm;
     return c->state = YZ_NEED_STOP;
 }
 
@@ -103,7 +104,8 @@ static YzState stop(YzChassis *c, YzState reason)
 {
     c->barrier_ms = c->last_ms;
     c->out = (YzOutput){0};
-    if (reason == YZ_IDLE) c->angle_fault_id = 0;
+    if (c->cfg.sc_speed) c->drive_limit_rpm = YZ_RPM_MAX;
+    if (reason == YZ_IDLE) c->angle_fault_id = c->stalled_id = 0;
     for (unsigned i = 0; i < YZ_SIDES; ++i)
         c->leg_axis[i] = c->track_axis[i] = (YzAxis){0};
     if (c->cfg.groups & YZ_WHEELS)
@@ -137,12 +139,19 @@ bool yz_measure_wheels(const YzConfig *cfg, const YzFeedback *fb, ChassisVelocit
     return MecanumWheel_Forward(&cfg->geometry, &measured, body);
 }
 
-static bool wheel_loop(YzChassis *c, const YzFeedback *fb, unsigned i, float *rpm)
+static bool wheel_loop(YzChassis *c, const YzFeedback *fb, unsigned i, float peak, float *rpm)
 {
     const YzConfig *cfg = &c->cfg;
     const YzEncoder *e = &fb->encoder[i];
     const YzSample *s = &fb->wheel[i];
     YzAxis *a = &c->wheel_axis[i];
+    a->drive_wheel = cfg->wheel_current_only;
+    const float ceiling = cfg->sc_speed ? c->drive_limit_rpm : cfg->max_rotor_rpm;
+    /* 混合运动中仅有很小残量的轮子可释放。所有轮一起慢走时保留微动。 */
+    a->weak = a->drive_wheel && fabsf(*rpm) < fminf(90, .22f * peak);
+    const float effort = .60f * cfg->wheel_pi.CurrentLimit;
+    a->loaded = fabsf((float)c->out.current[i]) >= effort ||
+                fabsf((float)fb->wheel_current[i]) >= effort;
     const float factor = cfg->wheel_reduction * YZ_RADPS_TO_RPM;
     const float nominal = fabsf(*rpm) <= cfg->wheel_pi.TargetDeadbandRPM ? 0 : *rpm / factor;
     const bool update = !a->active || a->stamp != s->stamp_ms;
@@ -150,14 +159,15 @@ static bool wheel_loop(YzChassis *c, const YzFeedback *fb, unsigned i, float *rp
     if (!e->valid || c->last_ms - s->stamp_ms > YZ_PHASE_MAX_AGE_MS ||
         (a->active && (a->epoch != e->epoch ||
          !yz_count_delta(e->counts, a->counts, cfg->wheel_reduction, &delta))) ||
-        !yz_follow_rotation(a, cfg->loops.wheel[i], cfg->max_rotor_rpm / factor,
+        !yz_follow_rotation(a, cfg->loops.wheel[i], ceiling / factor,
                             nominal, s->speed / factor, delta, s->stamp_ms)) {
         c->angle_fault_id = cfg->wheel[i].id;
+        if (a->stalled) c->stalled_id = c->angle_fault_id;
         return false;
     }
     if (update) a->counts = e->counts;
     a->epoch = e->epoch;
-    *rpm = fminf(cfg->max_rotor_rpm, fmaxf(-cfg->max_rotor_rpm, factor * a->request));
+    *rpm = fminf(ceiling, fmaxf(-ceiling, factor * a->request));
     return true;
 }
 
@@ -168,7 +178,8 @@ static bool drive(YzChassis *c, const YzCommand *cmd, const YzFeedback *fb,
     WheelSpeed_TypeDef target;
     if (!MecanumWheel_Inverse(&cfg->geometry, &cmd->body, &target)) return false;
     const float factor = cfg->wheel_reduction * YZ_RADPS_TO_RPM;
-    float peak = cfg->max_rotor_rpm;
+    const float ceiling = cfg->sc_speed ? c->drive_limit_rpm : cfg->max_rotor_rpm;
+    float peak = 0;
     for (unsigned i = 0; i < WHEEL_COUNT; ++i) {
         const float k = cfg->wheel[i].sign * factor;
         out->rotor_rpm[i] = target.Radps[i] * k;
@@ -178,8 +189,9 @@ static bool drive(YzChassis *c, const YzCommand *cmd, const YzFeedback *fb,
     if (!yz_measure_wheels(cfg, fb, &out->measured)) return false;
     /* 四轮统一缩放，限速后仍保持请求的平移/旋转比例。 */
     for (unsigned i = 0; i < WHEEL_COUNT; ++i) {
-        out->rotor_rpm[i] *= cfg->max_rotor_rpm / peak;
-        if (cfg->loops.enabled && !wheel_loop(c, fb, i, &out->rotor_rpm[i])) return false;
+        out->rotor_rpm[i] *= ceiling / fmaxf(ceiling, peak);
+        if (cfg->loops.enabled && !wheel_loop(c, fb, i, fminf(ceiling, peak),
+                                             &out->rotor_rpm[i])) return false;
         const float raw = Chassis_SpeedControl_Update(&c->pi[i],
                              out->rotor_rpm[i], fb->wheel[i].speed, dt);
         if (!isfinite(raw) || fabsf(raw) > cfg->wheel_pi.CurrentLimit ||

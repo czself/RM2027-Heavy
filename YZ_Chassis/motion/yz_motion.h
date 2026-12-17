@@ -4,6 +4,9 @@
 #include "yz_chassis.h"
 #include "yz_radio.h"
 #include "yz_power.h"
+#if YZ_CHASSIS_IMU
+#include "yz_imu.h"
+#endif
 
 enum { YZ_TICK_MS = 4 }; /* 上层 250 Hz，电流/位置命令均用实际时间差限速。 */
 typedef enum {
@@ -47,7 +50,15 @@ typedef struct {
     uint8_t lagged_dm, missing_wheels;  /* 缺轮位图，bit0..3 对应右前、左前、左后、右后 */
     bool paused, confirmed_down, free_running, settled;
     bool sd_was_up, dwelling, recheck_stop;
+#if YZ_CHASSIS_IMU
+    YzImu imu;
+#endif
 } YzMotion;
+
+#if YZ_CHASSIS_IMU
+void yz_motion_imu(YzMotion *m, uint32_t now, const YzImuSample *sample,
+                   const YzRadio *rc, const YzFeedback *fb);
+#endif
 
 YzTuning yz_tuning_defaults(void);
 bool yz_motion_init(YzMotion *m, const YzConfig *cfg, const YzTuning *tune);

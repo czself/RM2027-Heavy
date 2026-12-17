@@ -6,7 +6,11 @@
 /* 独立镜像只接 ET08。ISR 按顺序处理最多两帧，保留中途失控/关门记录。 */
 static uint8_t buffer[2 * ET08_FRAME_BYTES + 1];
 static volatile bool restart;
+#if YZ_STANDALONE_WHEELS
+static volatile YzRadio live = {.flat_only = true};
+#else
 static volatile YzRadio live;
+#endif
 
 static bool receive(void)
 {
@@ -94,6 +98,17 @@ bool yz_io_queue(const YzPreview *batch)
 {
     if (!batch || !batch->count || batch->count > sizeof queued.frame / sizeof *queued.frame ||
         yz_io_busy()) return false;
+#if YZ_STANDALONE_WHEELS
+    /* 在实际发送边界再次限制地址、类型和每路电流，任何达妙命令都不能入队。 */
+    const YzFrame *wheel = &batch->frame[0];
+    if (batch->count != 1 || batch->serial_master_zero || wheel->bus != 1 ||
+        wheel->id != 0x200 || wheel->dlc != 8) return false;
+    for (unsigned i = 0; i < WHEEL_COUNT; ++i) {
+        const int word = wheel->data[2*i] * 256 + wheel->data[2*i + 1];
+        const int value = word < 32768 ? word : word - 65536;
+        if (value < -YZ_CURRENT_MAX || value > YZ_CURRENT_MAX) return false;
+    }
+#endif
     for (unsigned j = 0; j < batch->count; ++j) {
         const YzFrame *f = &batch->frame[j];
         if (f->bus < 1 || f->bus > 2 || f->dlc > 8 || f->id > 0x7ff ||
@@ -158,6 +173,7 @@ static YzReason check_command(const YzMotion *m, const YzFeedback *fb, uint32_t 
 {
     /* 失能和零电流帧在失联后仍要发。 */
     if (m->stage != YZ_STARTING && m->core.state != YZ_RUNNING) return YZ_OK;
+    if (m->core.cfg.wheel_current_only && fb->wheel_trip) return YZ_RX_FAULT;
     if (m->core.cfg.groups == YZ_ALL && fb->dm_trip) return YZ_DM_FAULT;
     /* 批次是逐个邮箱提交的。中途出现断档时，不把计算时的旧命令继续发完。
      * 启动阶段尚未收到使能后的反馈，停机批次亦不得被此检查挡住。 */

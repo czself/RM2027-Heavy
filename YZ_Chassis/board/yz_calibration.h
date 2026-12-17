@@ -17,18 +17,11 @@
 #define YZ_RL_SIGN   1
 #define YZ_RR_SIGN  (-1)
 
-/* 首次标定后的平地控制沿用四轮 RAM 短测的给定上限。转速是转子给定，
- * 电流是 C620 指令原始值，均不代表实测峰值。独立于仿真配置。 */
-#define YZ_DRIVE_MPS        0.18f
-#define YZ_DRIVE_RADPS      0.40f
-#define YZ_DRIVE_ACCEL_MPS2 0.90f
-#define YZ_DRIVE_ACCEL_RADPS2 2.0f
-#define YZ_DRIVE_ROTOR_RPM  430.0f
-#define YZ_DRIVE_CURRENT    980.0f
+/* 在 BMI088 芯片坐标系中指向车头的向量。待实车核对，零向量只报告总倾角。
+ * 平地航向环自动测量上向，不依赖这项标定。 */
+#define YZ_IMU_FORWARD {0.0f, 0.0f, 0.0f}
 
-/* 四轮角度 P 外环的离线起始值，按 CAN ID 1..4 独立调。
- * 每组为 Kp (1/s) 和最大转速修正 (输出轴 rad/s)。只在控制版使用。 */
-#define YZ_WHEEL_LOOPS {{8.0f,.25f}, {8.0f,.25f}, {8.0f,.25f}, {8.0f,.25f}}
+/* 四轮、速度档和 IMU 的控制参数集中在 yz_tuning.h。 */
 /* 两侧履带对应 5、6，后腿对应 7、8。零值表示实车尚未核验。
  * 回绕周期要实测，不能只用 2*PMAX。实车表不能使用仿真惯量代入。 */
 #define YZ_TRACK_LOOPS {{0,0}, {0,0}}
@@ -52,9 +45,10 @@
 #define YZ_ZERO_MASTER_VERIFIED 0  /* 未验证每个 4 ms 周期四次独立应答，不允许共享 */
 #define YZ_TRACK_LEFT  { {1, 5, 0}, 0, {12.5f, 30.0f, 10.0f} }
 #define YZ_TRACK_RIGHT { {1, 6, 0}, 0, {12.5f, 30.0f, 10.0f} }
-/* 后腿另填电机零偏、曲柄最小角和最大角，单位 rad。 */
-#define YZ_LEG_LEFT    { { {1, 7, 0}, 0, {12.5f, 10.0f, 28.0f} }, 0, 0, 0 }
-#define YZ_LEG_RIGHT   { { {1, 8, 0}, 0, {12.5f, 10.0f, 28.0f} }, 0, 0, 0 }
+/* 2026-12-17，工装下伸时曲柄角减小，7 号反馈增加、8 号减少。
+ * 仅确认方向。零偏、曲柄最小角和最大角仍待测，单位 rad。 */
+#define YZ_LEG_LEFT    { { {1, 7, -1}, 0, {12.5f, 10.0f, 28.0f} }, 0, 0, 0 }
+#define YZ_LEG_RIGHT   { { {1, 8,  1}, 0, {12.5f, 10.0f, 28.0f} }, 0, 0, 0 }
 #define YZ_TRACK_MAX_RADPS 0.0f
 #define YZ_LEG_RATE_RADPS  0.0f
 #define YZ_HOME_RAD        0.0f  /* 实测回收角，核对曲柄与底板的间隙 */

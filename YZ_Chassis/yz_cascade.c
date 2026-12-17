@@ -64,13 +64,18 @@ bool yz_follow_rotation(YzAxis *a, YzPhaseTune t, float limit, float nominal,
     if (!a || !yz_phase_valid(t, limit) || !isfinite(nominal) || !isfinite(measured) ||
         !isfinite(delta_rad) || fabsf(nominal) > limit + 1e-4f) return false;
     const uint32_t dt = stamp - a->stamp;
-    if (a->active && dt > YZ_PHASE_MAX_AGE_MS) return false;
-    if (!a->active || nominal * a->nominal <= 0 || a->reanchor) {
+    /* 独立麦轮逐帧展开。控制拍跨过一次被丢弃的反馈时，两次观察
+     * 可以比最新帧的年龄多一个 4 ms 控制周期。轮端仍检查帧龄及连续段号。 */
+    if (a->active && dt > YZ_PHASE_MAX_AGE_MS &&
+        (!a->drive_wheel || dt > YZ_PHASE_MAX_AGE_MS + 4u || t.kp * (dt * .001f) >= 1))
+        return false;
+    if (!a->weak || nominal * a->nominal <= 0 || fabsf(measured) > .07f) a->resting = false;
+    if (!a->active || nominal * a->nominal <= 0 || a->reanchor || a->resting) {
         /* 同一份反馈上已经换向，下一次新样本跨过了换向时刻。
          * 先以它建立新原点，不把上一方向的惯性位移归给当前目标。 */
         a->reanchor = a->active && !dt;
         a->angle_error = 0;
-        a->blocked_ms = 0;
+        a->blocked_ms = a->loaded_ms = 0;
         a->expected_travel = a->actual_travel = 0;
     } else if (dt) {
         const float e = a->angle_error + a->nominal * (dt * .001f) - delta_rad;
@@ -80,15 +85,31 @@ bool yz_follow_rotation(YzAxis *a, YzPhaseTune t, float limit, float nominal,
         a->expected_travel += fabsf(a->nominal) * (dt * .001f);
         a->actual_travel += copysignf(1, a->nominal) * delta_rad;
         a->blocked_ms += dt;
+        if (a->drive_wheel && a->loaded && fabsf(measured) <= .07f) a->loaded_ms += dt;
         if (a->blocked_ms >= 300) {
-            if (a->expected_travel >= .045f && a->actual_travel < .10f * a->expected_travel)
+            if (a->drive_wheel) {
+                /* 角度落后只参与串级修正。小残量轮不动时将该轮给定清零，
+                 * 让 PI 清积分。主力轮同时满足持续出力和近乎静止才锁停。 */
+                if (fabsf(a->actual_travel) < .01f) {
+                    if (a->weak && fabsf(measured) <= .07f) {
+                        a->resting = true;
+                        a->angle_error = 0;
+                    } else if (a->loaded_ms >= 120) {
+                        a->stalled = true;
+                        return false;
+                    }
+                }
+            } else if (a->expected_travel >= .045f && a->actual_travel < .10f * a->expected_travel) {
+                a->stalled = true;
                 return false;
-            a->blocked_ms = 0;
+            }
+            a->blocked_ms = a->loaded_ms = 0;
             a->expected_travel = a->actual_travel = 0;
         }
     }
     const float u = nominal + t.kp * a->angle_error;
     a->request = nominal > 0 ? fmaxf(0, fminf(limit, u)) : fminf(0, fmaxf(-limit, u));
+    if (a->resting) a->request = 0;
     a->nominal = nominal;
     a->measured = measured;
     a->stamp = stamp;

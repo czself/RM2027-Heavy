@@ -22,13 +22,14 @@ void yz_radio_offline(YzRadio *r)
 static bool switching(YzRadio *r, const ET08_StateTypeDef *raw, uint32_t now)
 {
     static const uint16_t middle[] = {1224, 1024, 823};
+    const YzSwitch sb = r->flat_only ? r->sb_position : r->mode;
     if (!r->valid || now - r->stamp_ms >= YZ_RADIO_TIMEOUT_MS ||
-        (unsigned)r->mode > YZ_DOWN || (unsigned)r->height > YZ_DOWN) return false;
-    if (raw->Raw[4] == middle[r->mode] && raw->SdSc == r->height + 3u &&
+        (unsigned)sb > YZ_DOWN || (unsigned)r->height > YZ_DOWN) return false;
+    if (raw->Raw[4] == middle[sb] && raw->SdSc == r->height + 3u &&
         !r->enabled && yz_radio_neutral(r) &&
         !axis(raw->LeftY) && !axis(raw->LeftX) && !axis(raw->RightX) && !axis(raw->RightY))
         return true;
-    if (raw->Raw[5] == middle[r->height] && raw->SaSb == r->mode + (r->enabled ? 0u : 3u)) {
+    if (raw->Raw[5] == middle[r->height] && raw->SaSb == sb + (r->enabled ? 0u : 3u)) {
         if (r->proceed) ++r->pauses;
         if (axis(raw->LeftY) || axis(raw->LeftX) || axis(raw->RightX) || axis(raw->RightY))
             ++r->stick_events;
@@ -62,7 +63,8 @@ bool yz_radio_feed(YzRadio *r, const uint8_t *data, size_t size, uint32_t now)
         yz_radio_offline(r);
         return false;
     }
-    const YzSwitch mode = (YzSwitch)(raw.SaSb % 3);
+    r->sb_position = (YzSwitch)(raw.SaSb % 3);
+    const YzSwitch mode = r->flat_only ? YZ_DOWN : r->sb_position;
     const YzSwitch height = (YzSwitch)(raw.SdSc % 3);
     const bool enabled = raw.SaSb < 3;
     const bool rising = enabled && !r->enabled;

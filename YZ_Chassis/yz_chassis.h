@@ -3,6 +3,7 @@
 
 #include "yz_geometry.h"
 #include "yz_cascade.h"
+#include "yz_tuning.h"
 #include "Chassis_SpeedControl.h"
 #include "DM_ControlMode.h"
 #include <stdint.h>
@@ -10,6 +11,9 @@
 /* 麦轮沿用 WheelIndex_TypeDef：右前、左前、左后、右后。履带/后腿按左、右。 */
 typedef enum { YZ_LEFT, YZ_RIGHT, YZ_SIDES } YzSide;
 enum { YZ_WHEELS = 1, YZ_TRACKS = 2, YZ_LEGS = 4, YZ_ALL = 7 };
+/* C620 指令、反馈保护阈值。电流为原始码，转速为转子 rpm，温度为 °C。 */
+enum { YZ_CURRENT_MAX = 980, YZ_CURRENT_TRIP = 1650, YZ_TEMP_TRIP = 55,
+       YZ_RPM_TRIP = 620, YZ_FAST_TRIP = 1850 };
 
 typedef struct {
     uint8_t bus;        /* 1 或 2，0 表示未接线 */
@@ -45,6 +49,8 @@ typedef struct {
 
 typedef struct {
     uint8_t groups;     /* 已核对的组，可仅启用麦轮。零表示仅观察。 */
+    bool wheel_current_only; /* 本车低速独立驾驶，逐轮限流，不使用功率估算 */
+    bool sc_speed; /* 仅独立驾驶 ET08 版使用 SC 变速 */
     MecanumWheel_InitTypeDef geometry;
     float wheel_reduction, max_rotor_rpm;
     Chassis_SpeedControl_InitTypeDef wheel_pi;
@@ -80,6 +86,9 @@ typedef struct {
     YzSample wheel[WHEEL_COUNT], track[YZ_SIDES], leg[YZ_SIDES];
     YzEncoder encoder[WHEEL_COUNT];
     uint8_t dm_trip; /* 锁存首次异常帧的状态和非零设备号，显式停车才清除 */
+    uint8_t wheel_trip; /* 低速版越限位图，bit0..3 为轮位 1..4 */
+    uint32_t rejected_angles[WHEEL_COUNT]; /* 未刷新时间戳的异常帧数 */
+    int16_t wheel_current[WHEEL_COUNT]; /* 最近可信的 C620 实际电流原始值 */
 } YzFeedback;
 
 typedef enum {
@@ -105,6 +114,8 @@ typedef struct {
     Chassis_SpeedControl_HandleTypeDef pi[WHEEL_COUNT];
     YzAxis wheel_axis[WHEEL_COUNT], track_axis[YZ_SIDES], leg_axis[YZ_SIDES];
     uint8_t angle_fault_id;
+    uint8_t stalled_id; /* 区别持续不跟随与角度数据错误 */
+    float drive_limit_rpm; /* 实时给定上限，换档时平滑过渡 */
     uint32_t last_ms, barrier_ms, last_command_ms;
 } YzChassis;
 

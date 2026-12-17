@@ -198,6 +198,22 @@ static void passive_direction(void)
     CHECK(v.ForwardMps > 0 && !v.LeftMps && !v.YawRadps);
 }
 
+/* 两侧从收回到工装固定的下伸姿态。每个姿态每侧 32 帧位置码相同。
+ * 此处只检查方向，两个姿态均不能当作限位。 */
+static void passive_leg_direction(void)
+{
+    const int retracted[YZ_SIDES] = {33987, 30070};
+    const int extended[YZ_SIDES] = {37505, 26516};
+    YzConfig cfg;
+    CHECK(yz_board_profile(&cfg));
+    for (unsigned i = 0; i < YZ_SIDES; ++i) {
+        const YzMotor motor = cfg.leg[i].dm.motor;
+        CHECK(motor.bus == 1 && motor.id == 7 + i);
+        CHECK(motor.sign == (extended[i] > retracted[i] ? -1 : 1));
+        CHECK(motor.sign * (extended[i] - retracted[i]) < 0);
+    }
+}
+
 int main(void)
 {
     directions();
@@ -214,6 +230,7 @@ int main(void)
     wheel_subsets(YZ_WHEELS);
     wheel_subsets(YZ_ALL);
     passive_direction();
+    passive_leg_direction();
     puts("field replay: 10 stick samples, SA, SD at 3 heights, shutdown, 2 x 16 wheel sets");
     return 0;
 }

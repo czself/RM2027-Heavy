@@ -109,8 +109,10 @@ static bool feedback(YzSim *s)
         const uint16_t angle = (uint16_t)lroundf(p->rotor_counts[i]) & (YZ_COUNTS - 1);
         if (s->mute_wheel == i + 1) continue;
         const uint16_t raw = (uint16_t)lroundf(p->rpm[i]);
+        const uint16_t amps = (uint16_t)p->current[i];
         YzFrame f = {.bus = 1, .dlc = 8, .id = 0x201 + i,
-            .data = {(uint8_t)(angle >> 8), (uint8_t)angle, (uint8_t)(raw >> 8), (uint8_t)raw}};
+            .data = {(uint8_t)(angle >> 8), (uint8_t)angle, (uint8_t)(raw >> 8), (uint8_t)raw,
+                     (uint8_t)(amps >> 8), (uint8_t)amps, 30, 0}};
         if (!yz_receive(c, &s->fb, &f, s->now)) return false;
     }
     if (c->cfg.groups != YZ_ALL) return true;
@@ -320,6 +322,7 @@ static bool physics(YzSim *s)
     float vx = w[0] + w[1] + w[2] + w[3], vy = w[0] - w[1] + w[2] - w[3];
     float yaw = (w[0] - w[1] - w[2] + w[3]) * 2 /
                 (s->motion.core.cfg.geometry.WheelbaseM + YZ_TRACK_WIDTH_M);
+    yaw += s->yaw_disturbance_radps;
     p->speed = (ChassisVelocity_TypeDef){vx, vy, yaw};
     p->top_speed = fmaxf(p->top_speed, hypotf(vx, vy));
     p->max_skew = fmaxf(p->max_skew, fabsf(p->q[0] - p->q[1]));
@@ -336,9 +339,15 @@ bool yz_sim_tick(YzSim *s)
     if ((s->ticks++ % 3) == 0 && !s->mute_radio) {
         uint8_t packet[ET08_FRAME_BYTES];
         yz_sbus(&s->pilot, packet);
+        s->radio.flat_only = s->motion.core.cfg.sc_speed;
         yz_radio_feed(&s->radio, packet, sizeof packet, s->now);
     }
     if (!feedback(s)) return false;
+    if (s->imu_present) {
+        const YzImuSample sample = {.stamp_ms = s->now, .accel_g = {0, 0, 1},
+            .gyro_radps = {0, 0, s->plant.speed.YawRadps + s->gyro_bias_radps}};
+        yz_motion_imu(&s->motion, s->now, s->imu_dropout ? NULL : &sample, &s->radio, &s->fb);
+    }
     yz_motion_tick(&s->motion, s->now, &s->radio, &s->fb);
     return yz_motion_frames(&s->frames, &s->devices, &s->motion) && actuate(s) && physics(s);
 }

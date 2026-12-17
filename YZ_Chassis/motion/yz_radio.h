@@ -9,6 +9,8 @@ typedef struct {
     bool valid, enabled, proceed;     /* SA 上、SD 上 */
     bool sd_transition;              /* 过渡期间暂停，不算一次下拨 */
     YzSwitch mode, height;           /* SB、SC */
+    bool flat_only;                   /* 独立四轮遥控版固定平地模式 */
+    YzSwitch sb_position;             /* 物理 SB 仍参与 SA 过渡码校验 */
     float forward, left, yaw, extend;
     uint32_t stamp_ms, breaks, good, lost, bad;
     uint32_t pauses, stick_events;   /* DMA 一次可收两帧，末帧不能抹去暂停或离中 */

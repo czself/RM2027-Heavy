@@ -41,6 +41,9 @@ typedef struct {
     float leg_load_nm[YZ_SIDES];  /* 曲柄几何正向的外部力矩，仅用于仿真 */
     uint8_t mute_dm;        /* 5..8 之一，单台反馈中断 */
     float wheel_grip;
+    /* 只改模拟车身角速度，轮编码器仍取各自的转子速度。 */
+    float yaw_disturbance_radps, gyro_bias_radps;
+    bool imu_present, imu_dropout;
     float resistance_nm;    /* 接触时折算到每侧 4310 输出轴的阻力矩，只用于仿真 */
 } YzSim;
 

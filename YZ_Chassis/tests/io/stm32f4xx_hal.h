@@ -26,9 +26,23 @@ enum {
     UART_STOPBITS_2 = 2, HAL_UART_RXEVENT_HT = 1, HAL_UART_STATE_READY = 1,
     HAL_DMA_STATE_READY = 1, DMA_IT_HT = 1
 };
+#if defined(YZ_QEMU_M4)
+static inline uint32_t __get_PRIMASK(void)
+{
+    uint32_t value;
+    __asm volatile("mrs %0, primask" : "=r"(value) :: "memory");
+    return value;
+}
+static inline void __disable_irq(void) { __asm volatile("cpsid i" ::: "memory"); }
+static inline void __set_PRIMASK(uint32_t mask)
+{
+    __asm volatile("msr primask, %0" :: "r"(mask) : "memory");
+}
+#else
 static inline uint32_t __get_PRIMASK(void) { return 0; }
 static inline void __disable_irq(void) {}
 static inline void __set_PRIMASK(uint32_t mask) { (void)mask; }
+#endif
 #define __HAL_DMA_DISABLE_IT(dma, bit) ((dma)->half_interrupt &= ~(unsigned)(bit))
 uint32_t HAL_GetTick(void);
 HAL_StatusTypeDef HAL_UART_Init(UART_HandleTypeDef *);

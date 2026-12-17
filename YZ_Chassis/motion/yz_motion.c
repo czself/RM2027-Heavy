@@ -29,6 +29,20 @@ YzTuning yz_tuning_defaults(void)
 
 static bool positive(float x) { return isfinite(x) && x > 0; }
 
+/* 只有显式选择四轮低速串级的固件可单独使用电流限幅。
+ * yz_step 逐轴检查 PI 输出，未完成标定的其他配置仍须拒绝。 */
+static bool wheel_limits_valid(const YzConfig *cfg, const YzTuning *t)
+{
+    const YzPowerModel *p = &t->wheel_power;
+    if (!cfg->wheel_current_only) return !cfg->sc_speed && yz_power_valid(p);
+    return cfg->groups == YZ_WHEELS && cfg->loops.enabled &&
+           cfg->wheel_pi.CurrentLimit <= YZ_CURRENT_MAX &&
+           (cfg->sc_speed ? cfg->max_rotor_rpm == YZ_FAST_RPM : cfg->max_rotor_rpm <= YZ_RPM_MAX) &&
+           t->speed_mps <= .18f && t->yaw_radps <= .40f &&
+           t->accel_mps2 <= .90f && t->yaw_accel_radps2 <= 2.0f &&
+           !p->budget_w && !p->idle_w && !p->motion_w && !p->copper_w;
+}
+
 static float leg_lead(const YzConfig *cfg, const YzTuning *t)
 {
     return fminf(cfg->leg_rate_radps * cfg->feedback_ms * 0.001f, 0.5f * t->skew_rad);
@@ -44,7 +58,7 @@ bool yz_motion_init(YzMotion *m, const YzConfig *cfg, const YzTuning *t)
     t = &m->tune;
     if (yz_init(&m->core, &copy) != YZ_NEED_STOP ||
         (copy.groups != YZ_WHEELS && copy.groups != YZ_ALL) ||
-        copy.max_step_ms < YZ_TICK_MS || !yz_power_valid(&t->wheel_power) ||
+        copy.max_step_ms < YZ_TICK_MS || !wheel_limits_valid(&copy, t) ||
         !positive(t->speed_mps) || !positive(t->yaw_radps) ||
         !positive(t->accel_mps2) || !positive(t->yaw_accel_radps2)) return false;
     if (copy.groups == YZ_ALL) {
@@ -88,6 +102,9 @@ bool yz_motion_init(YzMotion *m, const YzConfig *cfg, const YzTuning *t)
 
 static void enter(YzMotion *m, YzStage stage)
 {
+#if YZ_CHASSIS_IMU
+    yz_imu_release(&m->imu);
+#endif
     m->stage = stage;
     m->distance_m = m->peak_distance_m = m->loaded_m = 0;
     m->stop_start_m = m->stop_left_m = m->stop_yaw_rad = 0;
@@ -205,18 +222,84 @@ static float limit(float value, float lo, float hi)
 }
 
 /* 向量限速、限加速度，斜向不放大最大速度。 */
+#if YZ_CHASSIS_IMU
+void yz_motion_imu(YzMotion *m, uint32_t now, const YzImuSample *sample,
+                   const YzRadio *rc, const YzFeedback *fb)
+{
+    if (!m || !m->core.cfg.sc_speed) return;
+    bool still = !m->core.out.active && (!rc || !rc->valid || !rc->enabled);
+    bool fresh = fb && !fb->wheel_trip;
+    for (unsigned i = 0; fb && i < WHEEL_COUNT; ++i) {
+        const YzSample *s = &fb->wheel[i];
+        if (!s->valid || s->fault || now - s->stamp_ms > YZ_PHASE_MAX_AGE_MS) fresh = false;
+        else if (fabsf(s->speed) > 12) still = false;
+    }
+    ChassisVelocity_TypeDef measured;
+    const bool wheels = fresh && yz_measure_wheels(&m->core.cfg, fb, &measured);
+    yz_imu_feed(&m->imu, sample, now, still, wheels ? measured.YawRadps : NAN);
+}
+
+static bool wheels_saturated(const YzChassis *c)
+{
+    for (unsigned i = 0; i < WHEEL_COUNT; ++i)
+        if (fabsf(c->out.rotor_rpm[i]) >= .98f * c->drive_limit_rpm ||
+            fabsf((float)c->out.current[i]) >= .98f * c->cfg.wheel_pi.CurrentLimit) return true;
+    return false;
+}
+#endif
+
 static void drive(YzMotion *m, const YzRadio *r, float dt)
 {
     const YzTuning *t = &m->tune;
-    const float scale = t->speed_mps / fmaxf(1, hypotf(r->forward, r->left));
-    float dx = r->forward * scale - m->body.ForwardMps;
-    float dy = r->left * scale - m->body.LeftMps;
+    float x = r->forward, y = r->left;
+    const float mag = hypotf(x, y);
+    /* 大幅纯平移接近对角线时，两只弱轮的残量来自两杆轴之差。
+     * 在 8% 内让这对轮自然停转，至 16% 平滑退出。保留微动与混合转向。 */
+    if (m->core.cfg.wheel_current_only && !r->yaw && mag > .5f) {
+        const float ax = fabsf(x), ay = fabsf(y);
+        const float ratio = fabsf(ax - ay) / (ax + ay);
+        if (ratio < .16f) {
+            const float blend = fminf(1, (.16f - ratio) / .08f) * fminf(1, (mag - .5f) * 4);
+            const float equal = mag * .70710678f;
+            x = copysignf(ax + blend * (equal - ax), x);
+            y = copysignf(ay + blend * (equal - ay), y);
+        }
+    }
+    float speed = t->speed_mps, yaw = t->yaw_radps;
+    if (m->core.cfg.sc_speed) {
+        /* 平地读实时 SC，切换不重启也不改变解锁状态。 */
+        float cap = YZ_RPM_MAX;
+        if (r->height == YZ_MIDDLE) {
+            speed = YZ_MID_MPS;
+            yaw = YZ_MID_RADPS;
+            cap = YZ_MID_RPM;
+        } else if (r->height == YZ_UP) {
+            speed = YZ_FAST_MPS;
+            yaw = YZ_FAST_RADPS;
+            cap = YZ_FAST_RPM;
+        }
+        const float slew = t->accel_mps2 * dt * m->core.cfg.wheel_reduction *
+                           YZ_RADPS_TO_RPM / m->core.cfg.geometry.WheelRadiusM;
+        m->core.drive_limit_rpm += limit(cap - m->core.drive_limit_rpm, -slew, slew);
+        m->height = r->height;
+    }
+    const float scale = speed / fmaxf(1, hypotf(x, y));
+    float dx = x * scale - m->body.ForwardMps;
+    float dy = y * scale - m->body.LeftMps;
     float rate = t->accel_mps2 * dt;
     float k = rate / fmaxf(rate, hypotf(dx, dy));
     m->body.ForwardMps += dx * k;
     m->body.LeftMps += dy * k;
     rate = t->yaw_accel_radps2 * dt;
-    m->body.YawRadps += limit(t->yaw_radps * r->yaw - m->body.YawRadps, -rate, rate);
+    m->body.YawRadps += limit(yaw * r->yaw - m->body.YawRadps, -rate, rate);
+#if YZ_CHASSIS_IMU
+    if (m->core.cfg.sc_speed) {
+        /* 遥控斜坡单独保存。IMU 修正只作用于本拍送往逆解的命令。 */
+        yz_imu_yaw(&m->imu, m->last_ms, dt, m->body.YawRadps, yaw,
+                   hypotf(m->body.ForwardMps, m->body.LeftMps),
+                   mag > 0, r->yaw != 0, wheels_saturated(&m->core));
+    }
+#endif
 }
 
 static void together(YzMotion *m, float q)
@@ -550,7 +633,7 @@ YzStage yz_motion_tick(YzMotion *m, uint32_t now, const YzRadio *r, YzFeedback *
         m->power = (YzPowerReport){0};
         if (m->stage == YZ_FAULT && !newer(r->stamp_ms, m->guard_ms)) return m->stage;
         yz_step(&m->core, now, &cmd, NULL);
-        if (fb) fb->dm_trip = 0;
+        if (fb) fb->dm_trip = fb->wheel_trip = 0;
         m->reason = YZ_OK;
         m->guard_ms = r->stamp_ms;
         enter(m, yz_radio_neutral(r) ? YZ_READY : YZ_LOCKED);
@@ -559,6 +642,10 @@ YzStage yz_motion_tick(YzMotion *m, uint32_t now, const YzRadio *r, YzFeedback *
     if (m->stage == YZ_FAULT) return m->stage;
     if (broken || !delta || delta > cfg->max_step_ms || m->stage == YZ_LOCKED || !fb) {
         yz_motion_abort(m, now, YZ_INTERLOCK);
+        return m->stage;
+    }
+    if (cfg->wheel_current_only && fb->wheel_trip) {
+        yz_motion_abort(m, now, YZ_RX_FAULT);
         return m->stage;
     }
     if (cfg->groups == YZ_ALL && fb->dm_trip) {
@@ -641,6 +728,9 @@ YzStage yz_motion_tick(YzMotion *m, uint32_t now, const YzRadio *r, YzFeedback *
     if (m->stage == YZ_DRIVE) {
         drive(m, r, (float)delta * 0.001f);
         cmd.body = m->body;
+#if YZ_CHASSIS_IMU
+        if (cfg->sc_speed) cmd.body.YawRadps += m->imu.trim_radps;
+#endif
         together(m, m->tune.home_rad);
     } else {
         YzReason why = climb(m, r, fb, q, delta, &cmd);
@@ -652,7 +742,8 @@ YzStage yz_motion_tick(YzMotion *m, uint32_t now, const YzRadio *r, YzFeedback *
     if (cfg->groups == YZ_ALL) sync_legs(m, q, &cmd);
     if (yz_step(&m->core, now, &cmd, fb) != YZ_RUNNING)
         yz_motion_abort(m, now, YZ_CONTROL);
-    else if (!yz_limit_wheels(&m->tune.wheel_power, &m->core, fb,
+    else if (!cfg->wheel_current_only &&
+             !yz_limit_wheels(&m->tune.wheel_power, &m->core, fb,
                               (float)delta * 0.001f, &m->power))
         yz_motion_abort(m, now, YZ_POWER);
     return m->stage;

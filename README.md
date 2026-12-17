@@ -6,9 +6,15 @@ RoboMaster 2027 高校联盟赛 3v3 单底盘工程。使用一块 RoboMaster C 
 
 ## 当前状态
 
+**R5 四轮遥控版** 已接入 [FreeRTOS 调度与调参指南](YZ_Chassis/RTOS.md)。用 `pio run -e cboard_yz_rtos` 编译。R5 保留 R4 的串级控制、IMU 和三档速度，尚未上板。
+
 四轮速度 PI 已在架空和落地[低速短测](YZ_Chassis/tools/wheel_trial/README.md)中核对前进、后退、左转、右转。新版为八台电机分别计算角度纠偏与速度目标，已离线验证平地移动、慢动、绕桩和 100、150、200 mm 三档上阶。新版串级和带载上阶尚未实车验证。
 
-**默认静默监听。** 四轮、上阶和达妙共用反馈号三项核验开关均为 0。导轮承重和后轮登顶需要操作手分别确认。打滑时，电机反馈无法独立证明车轮已越过台沿。关停或故障失能会解除电机主动支撑。
+**平地独立驾驶** 使用 [`cboard_yz_standalone`](YZ_Chassis/README.md#四轮独立驾驶)。从板载 Flash 启动，ET08 直接控制四个麦轮，逐轮执行角度 P 外环与速度 PI 内环。此版仅限流，不估算功率，禁用履带、后腿和上阶。
+
+**R4 航向控制** 使用 [`cboard_yz_imu`](YZ_Chassis/IMU.md)。在 ET08 四轮版前增加 BMI088 航向保持和角速度反馈。已完成离线核验，待烧录和实车验证。
+
+**默认静默监听。** 整车标定版的四轮、上阶和达妙共用反馈号三项核验开关均为 0。导轮承重和后轮登顶需要操作手分别确认。打滑时，电机反馈无法独立证明车轮已越过台沿。关停或故障失能会解除电机主动支撑。
 
 ## 离线验证
 
@@ -40,27 +46,33 @@ python3 -B YZ_Chassis/tools/replay.py build build/replay.html
 
 ## C 板构建
 
-安装 PlatformIO Core 后，在仓库根目录编译。同一块 C 板有两个构建目标，默认构建静默监听版。
+安装 PlatformIO Core 后，在仓库根目录编译。默认构建静默监听版。
 
 ```sh
-pio run -e cboard_yz_chassis -e cboard_yz_drive -j 2
+pio run -e cboard_yz_standalone -j 2
 ```
 
 | 目标 | 功能 |
 | --- | --- |
 | `cboard_yz_chassis` | CAN 静默监听，USART1 输出诊断信息 |
-| `cboard_yz_drive` | ET08 输入、底盘控制、上阶状态机与输出保护 |
+| `cboard_yz_standalone` | R3，CAN1 四轮独立驾驶 |
+| `cboard_yz_rtos` | R5，FreeRTOS 调度的 ET08 四轮串级与 IMU 航向控制 |
+| `cboard_yz_imu` | R4，四轮串级加底盘 IMU 航向和角速度闭环 |
+| `cboard_yz_drive` | 整车标定版，含上阶状态机与输出保护，当前标定下保持静默 |
 
 ## 代码入口
 
 | 模块 | 文件 |
 | --- | --- |
-| C 板主循环 | [yz_main.c](YZ_Chassis/board/yz_main.c) |
+| R5 启动与调度 | [F407 入口](YZ_Chassis/board/rtos/yz_f407.c)、[三个任务](YZ_Chassis/rtos/yz_runtime.c)、[控制周期](YZ_Chassis/app/yz_control.c) |
+| 其余目标主循环 | [yz_main.c](YZ_Chassis/board/yz_main.c) |
 | 遥控和上阶控制 | [yz_radio.c](YZ_Chassis/motion/yz_radio.c)、[yz_motion.c](YZ_Chassis/motion/yz_motion.c) |
 | 麦轮控制与四连杆几何 | [yz_chassis.c](YZ_Chassis/yz_chassis.c)、[yz_geometry.c](YZ_Chassis/yz_geometry.c) |
 | 编码器展开、角度跟踪及逐轴对照 | [yz_cascade.c](YZ_Chassis/yz_cascade.c)、[accuracy.c](review/accuracy.c) |
 | 仿真和异常回归 | [sim](YZ_Chassis/sim)、[tests](YZ_Chassis/tests) |
 
 ## 来源与许可
+
+R5 采用 [FreeRTOS Kernel V10.3.1](third_party/freertos_kernel/README.md)，保留 [MIT 许可](third_party/freertos_kernel/LICENSE)。
 
 C 板基础工程和复用模块来自 [CZY-06/RM2027](https://github.com/CZY-06/RM2027/tree/c070af2538c8294bad0ffea61423631253e7f5c7/RM2027_CBorad)。本仓库只保留重装底盘及其构建依赖，另设独立的 PlatformIO 配置和离线验证入口。原工程的许可见 [LICENSE](LICENSE)。[CMSIS](Drivers/CMSIS/LICENSE.txt)、[STM32F4 设备文件](Drivers/CMSIS/Device/ST/STM32F4xx/LICENSE.txt) 和 [STM32F4 HAL](Drivers/STM32F4xx_HAL_Driver/LICENSE.txt) 保留各自许可。

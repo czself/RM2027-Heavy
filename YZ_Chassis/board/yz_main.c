@@ -1,5 +1,6 @@
 #include "can.h"
 #include "usart.h"
+#include "yz_clock.h"
 #include "yz_port.h"
 #include "yz_profile.h"
 #include <stdio.h>
@@ -7,6 +8,10 @@
 #ifdef YZ_DRIVE_BOARD
 #include "drive/yz_io.h"
 #include "drive/yz_settings.h"
+#if YZ_CHASSIS_IMU
+#include "drive/yz_bmi088.h"
+#include "yz_calibration.h"
+#endif
 static YzMotion motion;
 static YzRadio radio;
 static bool calibrated;
@@ -14,6 +19,15 @@ static uint32_t tx_errors;
 static YzChassis *const chassis = &motion.core;
 /* 0 轮询，1..8 固定观测某台电机。只影响串口输出。 */
 volatile uint8_t yz_scope_motor;
+#if YZ_STANDALONE_WHEELS
+/* 可在断开电机电源时读回启动情况。主循环从不读取此结构作为授权。 */
+volatile struct {
+    uint32_t ms, initialized, groups, cascade, stage, reason, wheel_mask;
+    uint32_t radio_frames, active, trips, tx_errors;
+    uint32_t rejected_angles[WHEEL_COUNT];
+    uint32_t last_fault_ms, last_reason, last_axis, last_stalled;
+} yz_standalone_status;
+#endif
 #else
 static YzChassis observer;
 static YzChassis *const chassis = &observer;
@@ -34,26 +48,6 @@ void Error_Handler(void)
 {
     __disable_irq();
     for (;;) {}
-}
-
-static void clock_init(void)
-{
-    /* 同 C 板 Core/Src/main.c 的 12 MHz HSE、168 MHz SYSCLK、42 MHz APB1。 */
-    __HAL_RCC_PWR_CLK_ENABLE();
-    __HAL_PWR_VOLTAGESCALING_CONFIG(PWR_REGULATOR_VOLTAGE_SCALE1);
-    RCC_OscInitTypeDef osc = {
-        .OscillatorType = RCC_OSCILLATORTYPE_HSE, .HSEState = RCC_HSE_ON,
-        .PLL = {.PLLState = RCC_PLL_ON, .PLLSource = RCC_PLLSOURCE_HSE,
-                .PLLM = 6, .PLLN = 168, .PLLP = RCC_PLLP_DIV2, .PLLQ = 4}
-    };
-    RCC_ClkInitTypeDef clk = {
-        .ClockType = RCC_CLOCKTYPE_HCLK | RCC_CLOCKTYPE_SYSCLK |
-                     RCC_CLOCKTYPE_PCLK1 | RCC_CLOCKTYPE_PCLK2,
-        .SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK, .AHBCLKDivider = RCC_SYSCLK_DIV1,
-        .APB1CLKDivider = RCC_HCLK_DIV4, .APB2CLKDivider = RCC_HCLK_DIV2
-    };
-    if (HAL_RCC_OscConfig(&osc) != HAL_OK ||
-        HAL_RCC_ClockConfig(&clk, FLASH_LATENCY_5) != HAL_OK) Error_Handler();
 }
 
 static bool active_bus(uint8_t bus)
@@ -77,6 +71,9 @@ static void start_bus(CAN_HandleTypeDef *can, uint32_t bank)
     const bool tx = active_bus(bank == 0 ? 1 : 2);
     can->Init.Mode = tx ? CAN_MODE_NORMAL : CAN_MODE_SILENT;
     can->Init.AutoRetransmission = tx ? ENABLE : DISABLE;
+#if YZ_STANDALONE_WHEELS
+    can->Init.AutoBusOff = tx ? ENABLE : DISABLE;
+#endif
     CAN_FilterTypeDef filter = {
         .FilterBank = bank, .SlaveStartFilterBank = 14,
         .FilterMode = CAN_FILTERMODE_IDMASK, .FilterScale = CAN_FILTERSCALE_32BIT,
@@ -145,6 +142,26 @@ static void diagnostics(uint32_t now)
         return;
     }
     if (now - last < 200) {
+#if YZ_CHASSIS_IMU
+        static uint32_t last_imu;
+        if (now - last_imu >= 200) {
+            const YzImu *a = &motion.imu;
+            float pitch = 0, roll = 0;
+            const bool aligned = yz_imu_angles(a, (YzVec3)YZ_IMU_FORWARD, &pitch, &roll);
+            pos = 0;
+            last_imu = now;
+            snprintf(line, sizeof line,
+                "YZ imu=%u ms=%lu zero=%u yaw_mrad=%ld tilt_mrad=%ld gyro=%ld wheel=%ld "
+                "fused=%ld trim=%ld bad=%lu conflict=%lu pr=%u,%ld,%ld\r\n",
+                (unsigned)a->mode, (unsigned long)now, (unsigned)a->calibrated,
+                (long)(1000*a->heading_rad), (long)(1000*a->tilt_rad),
+                (long)(1000*a->gyro_radps), (long)(1000*a->wheel_radps),
+                (long)(1000*a->fused_radps), (long)(1000*a->trim_radps),
+                (unsigned long)a->rejected, (unsigned long)a->conflicts,
+                (unsigned)aligned, (long)(1000*pitch), (long)(1000*roll));
+            return;
+        }
+#endif
 #ifdef YZ_DRIVE_BOARD
         static unsigned next_axis;
         static uint32_t last_axis;
@@ -171,14 +188,24 @@ static void diagnostics(uint32_t now)
 #ifdef YZ_DRIVE_BOARD
     if (calibrated || (show_radio = !show_radio)) {
         snprintf(line, sizeof line,
-            "YZ tx=%u %s why=%u core=%u rc=%u sa=%u sb=%u sc=%u sd=%u xyw=%d,%d,%d leg=%d mW=%lu dm=0x%02x lag=%u angle=%u miss=%x err=%lu\r\n",
+            "YZ tx=%u %s why=%u core=%u rc=%u sa=%u sb=%u sc=%u sd=%u xyw=%d,%d,%d leg=%d "
+#if YZ_STANDALONE_WHEELS
+            "trip=%lx "
+#else
+            "mW=%lu "
+#endif
+            "dm=0x%02x lag=%u angle=%u miss=%x err=%lu\r\n",
             (unsigned)calibrated, yz_stage_name(motion.stage), (unsigned)motion.reason,
             (unsigned)chassis->state,
             (unsigned)(radio.valid && now - radio.stamp_ms < YZ_RADIO_TIMEOUT_MS),
             (unsigned)radio.enabled, (unsigned)radio.mode, (unsigned)radio.height,
             (unsigned)radio.proceed, (int)(radio.forward * 100), (int)(radio.left * 100),
             (int)(radio.yaw * 100), (int)(radio.extend * 100),
+#if YZ_STANDALONE_WHEELS
+            (unsigned long)feedback.wheel_trip,
+#else
             (unsigned long)(motion.power.estimated_w * 1000),
+#endif
             (unsigned)feedback.dm_trip, (unsigned)motion.lagged_dm,
             (unsigned)chassis->angle_fault_id,
             (unsigned)motion.missing_wheels, (unsigned long)tx_errors);
@@ -216,12 +243,51 @@ static void cancel_batch(uint32_t now, YzReason why)
     yz_motion_abort(&motion, now, why);
     yz_last_preview = (YzPreview){0};
 }
+
+static void submit_outputs(uint32_t now)
+{
+#if YZ_STANDALONE_WHEELS
+    uint32_t mask = 0;
+    for (unsigned i = 0; i < WHEEL_COUNT; ++i)
+        if (feedback.wheel[i].valid && now - feedback.wheel[i].stamp_ms <= chassis->cfg.feedback_ms)
+            mask |= 1u << i;
+    yz_standalone_status.ms = now;
+    yz_standalone_status.stage = motion.stage;
+    yz_standalone_status.reason = motion.reason;
+    yz_standalone_status.wheel_mask = mask;
+    yz_standalone_status.radio_frames = radio.good;
+    yz_standalone_status.active = chassis->out.active;
+    yz_standalone_status.trips = feedback.wheel_trip;
+    yz_standalone_status.tx_errors = tx_errors;
+    for (unsigned i = 0; i < WHEEL_COUNT; ++i)
+        yz_standalone_status.rejected_angles[i] = feedback.rejected_angles[i];
+    if (motion.stage == YZ_FAULT && (motion.reason == YZ_CONTROL || motion.reason == YZ_RX_FAULT)
+        && yz_standalone_status.last_fault_ms != motion.guard_ms) {
+        yz_standalone_status.last_fault_ms = motion.guard_ms;
+        yz_standalone_status.last_reason = motion.reason;
+        yz_standalone_status.last_axis = chassis->angle_fault_id;
+        yz_standalone_status.last_stalled = chassis->stalled_id;
+    }
+    /* C 板可先上电。无应答节点时不循环重发。部分掉线时仍发送四轮零电流。 */
+    if (!mask || __HAL_CAN_GET_FLAG(&hcan1, CAN_FLAG_BOF)) {
+        yz_last_preview = (YzPreview){0};
+        return;
+    }
+#endif
+    YzPreview batch;
+    if (!yz_motion_frames(&batch, &devices, &motion) || !yz_io_queue(&batch))
+        cancel_batch(now, YZ_TRANSPORT);
+    else yz_last_preview = batch;
+}
 #endif
 
 int main(void)
 {
     HAL_Init();
-    clock_init();
+    yz_clock_init();
+#if YZ_CHASSIS_IMU
+    yz_board_imu_init();
+#endif
     MX_USART1_UART_Init();
     MX_CAN1_Init();
     MX_CAN2_Init();
@@ -231,6 +297,11 @@ int main(void)
     if (!yz_drive_profile(&cfg, &tune) || !yz_io_init()) Error_Handler();
     calibrated = yz_motion_init(&motion, &cfg, &tune) &&
                  yz_bind(&devices, &cfg, &hcan1, &hcan2);
+#if YZ_STANDALONE_WHEELS
+    yz_standalone_status.initialized = calibrated;
+    yz_standalone_status.groups = cfg.groups;
+    yz_standalone_status.cascade = cfg.loops.enabled;
+#endif
 #else
     if (!yz_board_profile(&cfg)) Error_Handler();
     if (yz_init(chassis, &cfg) == YZ_NEED_STOP &&
@@ -251,6 +322,11 @@ int main(void)
 #ifdef YZ_DRIVE_BOARD
         const bool due = now - last >= YZ_TICK_MS;
         if (calibrated) {
+#if YZ_STANDALONE_WHEELS
+            if (__HAL_CAN_GET_FLAG(&hcan1, CAN_FLAG_BOF) &&
+                (yz_io_busy() || motion.stage == YZ_STARTING || chassis->state == YZ_RUNNING))
+                cancel_batch(now, YZ_TRANSPORT);
+#endif
             const bool rx_fault = (e1 != errors[0] && active_bus(1)) ||
                                   (e2 != errors[1] && active_bus(2));
             if (rx_fault && (motion.stage == YZ_STARTING || chassis->state == YZ_RUNNING))
@@ -259,16 +335,20 @@ int main(void)
             if (why != YZ_OK) cancel_batch(now, why);
         }
         if (due) {
+#if YZ_CHASSIS_IMU
+            YzImuSample sample;
+            const bool new_imu = yz_board_imu_read(now, &sample);
+#endif
             yz_io_read(&radio);
             now = HAL_GetTick();
             last = now;
             if (calibrated) {
                 if (yz_io_busy()) cancel_batch(now, YZ_TRANSPORT);
+#if YZ_CHASSIS_IMU
+                yz_motion_imu(&motion, now, new_imu ? &sample : NULL, &radio, &feedback);
+#endif
                 yz_motion_tick(&motion, now, &radio, &feedback);
-                YzPreview batch;
-                if (!yz_motion_frames(&batch, &devices, &motion) || !yz_io_queue(&batch))
-                    cancel_batch(now, YZ_TRANSPORT);
-                else yz_last_preview = batch;
+                submit_outputs(now);
             }
         }
 #else

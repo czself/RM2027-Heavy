@@ -119,17 +119,42 @@ bool yz_receive(const YzChassis *c, YzFeedback *fb, const YzFrame *f, uint32_t n
             const YzMotor w = cfg->wheel[i];
             if (f->bus != w.bus || f->id != 0x200u + w.id) continue;
             const unsigned angle = be16(p);
-            if (angle >= YZ_COUNTS) {
-                if (cfg->loops.enabled) yz_count_rotor(&fb->encoder[i], angle, 0, 0);
-                return false;
-            }
             const int raw = (int)be16(p + 2);
             const float rpm = (float)(raw < 32768 ? raw : raw - 65536);
-            const YzSample *prev = &fb->wheel[i];
-            const float bound = fmaxf(cfg->max_rotor_rpm, fmaxf(fabsf(prev->speed), fabsf(rpm)));
-            yz_count_rotor(&fb->encoder[i], angle, now - prev->stamp_ms, bound);
-            fb->wheel[i] = (YzSample){.stamp_ms = now, .valid = true,
-                .speed = rpm};
+            YzSample *prev = &fb->wheel[i];
+            YzEncoder *enc = &fb->encoder[i];
+            /* 先检查同帧的转速、电流和温度，即使角度无效也不能丢掉越限。 */
+            const int word = (int)be16(p + 4);
+            const int current = word < 32768 ? word : word - 65536;
+            if (cfg->wheel_current_only) {
+                const int trip = cfg->sc_speed ? YZ_FAST_TRIP : YZ_RPM_TRIP;
+                if (!p[6] || p[6] >= YZ_TEMP_TRIP || fabsf(rpm) > trip ||
+                    current < -YZ_CURRENT_TRIP || current > YZ_CURRENT_TRIP) {
+                    fb->wheel_trip |= 1u << i;
+                    prev->fault = true;
+                    return true;
+                }
+            }
+            if (angle >= YZ_COUNTS) {
+                if (cfg->wheel_current_only) ++fb->rejected_angles[i];
+                else if (cfg->loops.enabled) yz_count_rotor(enc, angle, 0, 0);
+                return false;
+            }
+            const uint32_t gap = now - prev->stamp_ms;
+            const float ceiling = cfg->sc_speed ? c->drive_limit_rpm : cfg->max_rotor_rpm;
+            const float bound = fmaxf(ceiling, fmaxf(fabsf(prev->speed), fabsf(rpm)));
+            YzEncoder next = *enc;
+            yz_count_rotor(&next, angle, gap, bound);
+            /* 孤立坏点不改基准。下一帧跨过它与最后可信角度比较。
+             * 持续异常不能续期。真正断档后建立新段，原控制仍会锁停。 */
+            if (cfg->wheel_current_only && enc->valid && gap <= YZ_PHASE_MAX_AGE_MS &&
+                next.epoch != enc->epoch) {
+                ++fb->rejected_angles[i];
+                return false;
+            }
+            *enc = next;
+            fb->wheel_current[i] = (int16_t)current;
+            *prev = (YzSample){.stamp_ms = now, .valid = true, .speed = rpm};
             return true;
         }
     }

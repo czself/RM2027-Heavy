@@ -25,6 +25,9 @@ typedef struct {
     float last_angle;
     uint32_t counts, epoch, stamp, blocked_ms;
     bool active, reanchor;
+    bool drive_wheel, stalled; /* 低速四轮独立驾驶策略，持续不跟随标记 */
+    bool weak, resting, loaded;
+    uint32_t loaded_ms; /* 同方向停滞期间持续出力的时间 */
 } YzAxis;
 
 void yz_count_rotor(YzEncoder *e, unsigned raw, uint32_t gap_ms, float rpm_bound);

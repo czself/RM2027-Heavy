@@ -13,7 +13,8 @@ bool yz_board_profile(YzConfig *cfg)
     cfg->wheel[WHEEL_REAR_RIGHT]  = (YzMotor){YZ_WHEEL_BUS, 4, YZ_RR_SIGN};
     cfg->max_rotor_rpm = 3000;
     cfg->wheel_pi = (Chassis_SpeedControl_InitTypeDef){
-        .Kp = 3.0f, .Ki = 12.0f, .CurrentLimit = 3000, .IntegralLimit = 700,
+        .Kp = YZ_WHEEL_SPEED_KP, .Ki = YZ_WHEEL_SPEED_KI,
+        .CurrentLimit = 3000, .IntegralLimit = YZ_WHEEL_I_LIMIT,
         .TargetDeadbandRPM = 2, .Optimization = {.AntiWindup = PID_ANTI_WINDUP_CONDITIONAL,
             .BackCalculationGain = 6.0f}};
     cfg->track[YZ_LEFT] = (YzDm)YZ_TRACK_LEFT;

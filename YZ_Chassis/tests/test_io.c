@@ -134,6 +134,42 @@ static bool poll_transport(bool send)
     return yz_io_poll(send, &idle, &(YzFeedback){0}) == YZ_OK;
 }
 
+#if YZ_STANDALONE_WHEELS
+int main(void)
+{
+    receive_test();
+    YzPreview batch = {.count = 1, .frame = {{.bus = 1, .dlc = 8, .id = 0x200}}};
+    YzFrame *w = batch.frame;
+    for (unsigned i = 0; i <= 0x7ff; ++i) {
+        w->id = i;
+        if (i != 0x200) CHECK(!yz_io_queue(&batch));
+    }
+    w->id = 0x200;
+    w->bus = 2;
+    CHECK(!yz_io_queue(&batch));
+    w->bus = 1;
+    batch.count = 2;
+    CHECK(!yz_io_queue(&batch));
+    batch.count = 1;
+    for (unsigned i = 0; i < WHEEL_COUNT; ++i) {
+        for (int sign = -1; sign <= 1; sign += 2) {
+            uint16_t raw = (uint16_t)(sign * 981);
+            w->data[i*2] = raw >> 8;
+            w->data[i*2+1] = raw;
+            CHECK(!yz_io_queue(&batch));
+            raw = (uint16_t)(sign * 980);
+            w->data[i*2] = raw >> 8;
+            w->data[i*2+1] = raw;
+            CHECK(yz_io_queue(&batch) && poll_transport(true));
+            complete(0);
+            CHECK(poll_transport(false) && !yz_io_busy());
+        }
+    }
+    CHECK(sent[0] == 8 && !sent[1]);
+    printf("PASS: standalone TX allowlist, +/-980 limits and ET08, %u checks\n", checks);
+    return 0;
+}
+#else
 enum Fault { DM_TRIP, LOST, BAD, DISABLE, GAP, STICK, RECENTRED, DOUBLE, PENDING, LATE,
              ANGLE_GAP, OLD_LEG };
 
@@ -410,3 +446,4 @@ int main(void)
     printf("YZ USART3 DMA and bxCAN: %u checks passed\n", checks);
     return 0;
 }
+#endif

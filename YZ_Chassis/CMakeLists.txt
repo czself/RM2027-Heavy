@@ -6,6 +6,7 @@ set(CMAKE_C_EXTENSIONS OFF)
 
 add_library(yz_chassis STATIC
     yz_geometry.c yz_can.c yz_chassis.c yz_cascade.c
+    motion/yz_imu.c
     motion/yz_radio.c motion/yz_motion.c motion/yz_power.c
     ../RC_Control_Computation/ET08.c
     ../Wheel_kinematics/MecanumWheel.c
@@ -14,6 +15,7 @@ add_library(yz_chassis STATIC
 target_include_directories(yz_chassis PUBLIC . motion ../Wheel_kinematics
     ../Extern/Classic ../PID ../Motor_Drivers ../RC_Control_Computation)
 target_link_libraries(yz_chassis PUBLIC m)
+target_compile_definitions(yz_chassis PUBLIC YZ_CHASSIS_IMU=1)
 if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(yz_chassis PRIVATE -Wall -Wextra -Werror -Wpedantic)
 endif()
@@ -48,6 +50,7 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
+    add_subdirectory(tests/rtos)
     add_executable(yz_dm_test tests/test_dm_id.c tools/dm_id/dm_probe.c)
     target_include_directories(yz_dm_test PRIVATE tools/dm_id)
     target_compile_definitions(yz_dm_test PRIVATE DM_ALLOW_ID=1)
@@ -90,6 +93,22 @@ if(BUILD_TESTING)
     add_executable(yz_drive_test tests/test_drive.c)
     target_link_libraries(yz_drive_test PRIVATE yz_plant)
     add_test(NAME drive_profile COMMAND yz_drive_test)
+    # Use the actual Flash settings, without substituting simulation power coefficients.
+    add_executable(yz_standalone_test tests/test_drive.c board/drive/yz_settings.c)
+    target_compile_definitions(yz_standalone_test PRIVATE YZ_STANDALONE_WHEELS=1)
+    target_link_libraries(yz_standalone_test PRIVATE yz_plant)
+    add_test(NAME standalone_drive COMMAND yz_standalone_test)
+    add_executable(yz_bmi_test tests/test_bmi088.c board/drive/yz_bmi088.c)
+    target_link_libraries(yz_bmi_test PRIVATE yz_chassis)
+    add_test(NAME bmi088_spi COMMAND yz_bmi_test)
+    add_executable(yz_imu_test tests/test_imu.c board/drive/yz_settings.c)
+    target_compile_definitions(yz_imu_test PRIVATE YZ_STANDALONE_WHEELS=1)
+    target_link_libraries(yz_imu_test PRIVATE yz_plant)
+    add_test(NAME imu_drive COMMAND yz_imu_test)
+    if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(yz_bmi_test PRIVATE -Wall -Wextra -Werror -Wpedantic)
+        target_compile_options(yz_imu_test PRIVATE -Wall -Wextra -Werror -Wpedantic)
+    endif()
     add_executable(yz_cascade_test tests/test_cascade.c)
     target_link_libraries(yz_cascade_test PRIVATE yz_plant)
     add_test(NAME cascade_faults COMMAND yz_cascade_test)
@@ -104,6 +123,11 @@ if(BUILD_TESTING)
     target_include_directories(yz_io_test PRIVATE tests/io)
     target_link_libraries(yz_io_test PRIVATE yz_chassis)
     add_test(NAME board_io COMMAND yz_io_test)
+    add_executable(yz_standalone_io_test tests/test_io.c board/drive/yz_io.c)
+    target_compile_definitions(yz_standalone_io_test PRIVATE YZ_STANDALONE_WHEELS=1)
+    target_include_directories(yz_standalone_io_test PRIVATE tests/io)
+    target_link_libraries(yz_standalone_io_test PRIVATE yz_chassis)
+    add_test(NAME standalone_io COMMAND yz_standalone_io_test)
 
     add_test(NAME preview_left COMMAND yz_preview 0 1 0 2 3)
     set_tests_properties(preview_left PROPERTIES PASS_REGULAR_EXPRESSION "left=-4.000 rad/s, right=-6.000 rad/s")
