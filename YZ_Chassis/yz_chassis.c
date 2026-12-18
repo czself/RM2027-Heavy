@@ -232,6 +232,17 @@ static bool tracks(YzChassis *c, const YzCommand *cmd, const YzFeedback *fb,
             }
             if (update) a->last_angle = s->position_rad;
             out->track_radps[i] = a->request;
+            if (cfg->field.mode==YZ_STEP_200 && a->request==0) {
+                /* 正常暂停、越沿减速在最终 MIT 力矩范围内制动。故障和
+                 * 关停走独立 FD 路径，不经此处，不因减速延后失能。 */
+                const float bin=2*d->range.VelocityMaxRadps/4095.f;
+                const float room=(cfg->field.torque_trip_nm[i]-d->range.TorqueMaxNm/4095.f)
+                                 /cfg->dm.track_kd-2*bin;
+                if (!(room>0)) return false;
+                const float v=fmaxf(0,fabsf(s->speed)-room);
+                if (v>cfg->max_track_radps) return false;
+                out->track_radps[i]=copysignf(v,s->speed);
+            }
         }
         if (cfg->dm.track_mode == DM_MODE_MIT && (c->out.active & YZ_TRACKS) &&
             c->out.track_radps[i] == 0 && out->track_radps[i] == 0) {
@@ -245,7 +256,7 @@ static bool tracks(YzChassis *c, const YzCommand *cmd, const YzFeedback *fb,
 /* MIT 原生力矩为 Kp*(p_wire-p)+Kd*(v_wire-v)。将外环速度请求分到
  * 速度字段和位置弹簧，二者合成 Kd*(v_request-v)，不重复叠加位置误差。
  * 斜坡停下时速度字段立即回零，位置弹簧仍在目标和实测之间。 */
-static bool leg_loop(YzChassis *c, const YzSample *s, unsigned i, float dt,
+static bool leg_loop(YzChassis *c, const YzCommand *cmd, const YzSample *s, unsigned i, float dt,
                      float prev, YzOutput *out)
 {
     const YzConfig *cfg = &c->cfg;
@@ -275,8 +286,38 @@ static bool leg_loop(YzChassis *c, const YzSample *s, unsigned i, float dt,
      * 也不能把平衡点推到机械限位之外。 */
     const float remaining = request * l->dm.motor.sign > 0 ? l->max_rad - q : q - l->min_rad;
     const float speed_bin = 2 * l->dm.range.VelocityMaxRadps / 4095.0f;
-    const float safe_rate = fmaxf(0, (remaining - 2 * bin) * (cfg->dm.leg_kp / cfg->dm.leg_kd)
-                                   - speed_bin);
+    float safe_rate = fmaxf(0, (remaining - 2 * bin) * (cfg->dm.leg_kp / cfg->dm.leg_kd)
+                             - speed_bin);
+    const YzFieldLimits *f=&cfg->field;
+    if (f->mode) {
+        const float kp_wire=floorf(cfg->dm.leg_kp*4095.f/500.f)*500.f/4095.f;
+        const float tq_bin=2*l->dm.range.TorqueMaxNm/4095.f;
+        const float kd=cfg->dm.leg_kd;
+        const float down=-l->dm.motor.sign;
+        const float approach=q-l->min_rad-f->clearance_rad-2*bin;
+        const float reserve=kd*speed_bin+tq_bin;
+        const float max_bias=fminf(f->assist_limit_nm[i],approach*kp_wire-reserve);
+        float bias=0;
+        if (!yz_pair_unloaded(f->mode) && f->assist_limit_nm[i]>0) {
+            const float old=down*c->out.leg_assist_nm[i];
+            const float slew=f->assist_rate_nmps[i]*dt;
+            /* 只积累实测阻力下、上一拍未跟上的下伸误差。暂停冻结，
+             * 反向误差、回落到卸载区或离开受载段时逐拍撤除。 */
+            const float lag=down*(prev-measured);
+            const float effort=down*s->torque_nm;
+            if (!cmd->support_load || cmd->release_support[i]) bias=fmaxf(0,old-slew);
+            else if (cmd->freeze_support) bias=old;
+            else if (lag < -bin || effort < -f->unload_max_nm[i]) bias=fmaxf(0,old-slew);
+            else if (lag>bin && effort>f->unload_max_nm[i])
+                bias=fminf(f->assist_limit_nm[i],old+slew*fminf(1,lag/f->hold_drift_rad));
+            else bias=old;
+            if (!(bias>=0 && bias<=max_bias)) return false;
+            out->leg_assist_nm[i]=down*bias;
+        }
+        const float budget=(remaining-f->clearance_rad-2*bin)*kp_wire
+                            -reserve-(request*down>0 ? bias : 0);
+        safe_rate=fminf(safe_rate,fmaxf(0,budget/kd));
+    }
     const float v = copysignf(fminf(safe_rate, fabsf(request)), request);
     const float wire = rate * v > 0 ? copysignf(fminf(fabsf(rate), fabsf(v)), v) : 0;
     out->leg_wire_radps[i] = wire;
@@ -312,7 +353,7 @@ static bool legs(YzChassis *c, const YzCommand *cmd, const YzFeedback *fb,
         if (lo > hi) return false;
         out->leg_rad[i] = fminf(hi, fmaxf(lo, target));
         if (!yz_leg_pose((out->leg_rad[i] - l->zero_rad) * sign, &pose)) return false;
-        if (c->cfg.loops.enabled && !leg_loop(c, &fb->leg[i], i, dt, prev, out)) return false;
+        if (c->cfg.loops.enabled && !leg_loop(c,cmd,&fb->leg[i],i,dt,prev,out)) return false;
     }
     return true;
 }

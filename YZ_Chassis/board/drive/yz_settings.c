@@ -1,6 +1,7 @@
 #include "yz_settings.h"
 #include "board/yz_calibration.h"
 #include "board/yz_profile.h"
+#include "board/yz_field_calibration.h"
 
 bool yz_drive_profile(YzConfig *cfg, YzTuning *tune)
 {
@@ -25,6 +26,30 @@ bool yz_drive_profile(YzConfig *cfg, YzTuning *tune)
     tune->leg_lag_rad = YZ_LEG_LAG_RAD;
     tune->track_lag_radps = YZ_TRACK_LAG_RADPS;
     tune->lag_ms = YZ_LAG_MS;
+#if !YZ_STANDALONE_WHEELS
+    /* 上阶试验镜像固定 200 mm。整车核验缺失时不降级为另一个
+     * 可以出力的四轮档。平地驾驶有独立的 STANDALONE 目标。 */
+#if defined(YZ_DRIVE_BOARD)
+    const bool field_image=true;
+#else
+    const bool field_image=false;
+#endif
+    if (field_image || YZ_PAIR_TRIAL || cfg->groups==YZ_ALL) {
+        cfg->field = (YzFieldLimits)YZ_FIELD_LIMITS;
+        tune->skew_rad = YZ_FIELD_SKEW_RAD;
+        if (YZ_PAIR_TRIAL) {
+            cfg->field.mode = YZ_PAIR_TRIAL==1 ? YZ_PAIR_FREE :
+                              YZ_PAIR_TRIAL==2 ? YZ_PAIR_LOAD : YZ_PAIR_UP_FIRST;
+            if (YZ_PAIR_TRIAL==3) cfg->field.return_margin_rad=YZ_PAIR_UP_RETURN_MARGIN_RAD;
+            cfg->groups = YZ_WHEELS | YZ_LEGS; /* 轮组仅接收 */
+        } else {
+            cfg->field.mode = YZ_STEP_200;
+            tune->crawl_mps = YZ_FIELD_CRAWL_MPS;
+            tune->crawl_accel_mps2 = YZ_FIELD_ACCEL_MPS2;
+            tune->pulley_radps = YZ_FIELD_PULLEY_RADPS;
+        }
+    }
+#endif
 #if YZ_STANDALONE_WHEELS
     /* 与整车标定和仿真配置隔离。只允许已实际核对的四轮接线。 */
     static const int8_t sign[WHEEL_COUNT] = {-1, 1, 1, -1};

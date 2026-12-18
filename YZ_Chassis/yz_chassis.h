@@ -4,6 +4,7 @@
 #include "yz_geometry.h"
 #include "yz_cascade.h"
 #include "yz_tuning.h"
+#include "yz_field_types.h"
 #include "Chassis_SpeedControl.h"
 #include "DM_ControlMode.h"
 #include <stdint.h>
@@ -36,7 +37,7 @@ typedef struct {
 /* 模式必须与驱动器寄存器一致。配置本身不会写寄存器。 */
 typedef struct {
     DM_ControlModeTypeDef track_mode, leg_mode;
-    float track_kd, leg_kp, leg_kd;  /* 仅 MIT 使用。履带 Kp 和全部前馈转矩为零。 */
+    float track_kd, leg_kp, leg_kd;  /* 仅 MIT 使用。履带 Kp 和前馈转矩为零。 */
     bool serial_master_zero;  /* 仅适用于已核对的 MIT 一问一答，响应帧 ID 均为 0 */
 } YzDmControl;
 
@@ -62,6 +63,7 @@ typedef struct {
     float max_track_radps;     /* 4310 输出轴 */
     float leg_rate_radps;      /* 4340 输出轴 */
     uint32_t command_ms, feedback_ms, max_step_ms;
+    YzFieldLimits field;
 } YzConfig;
 
 typedef struct {
@@ -72,12 +74,14 @@ typedef struct {
     ChassisVelocity_TypeDef body;
     float pulley_radps[YZ_SIDES]; /* 左右大带轮，前进为正 */
     float crank_rad[YZ_SIDES];    /* 左右曲柄的几何角 */
+    bool support_load, freeze_support, release_support[YZ_SIDES];
 } YzCommand;
 
 typedef struct {
     uint32_t stamp_ms;
     bool valid, fault;
     uint8_t dm_status;       /* 0 失能、1 正常，保留驱动器原始状态 */
+    uint8_t mos_temp, rotor_temp;
     float speed;            /* M3508 转子 rpm，达妙输出轴 rad/s */
     float position_rad, torque_nm; /* 达妙输出轴，均未乘安装符号 */
 } YzSample;
@@ -89,6 +93,8 @@ typedef struct {
     uint8_t wheel_trip; /* 低速版越限位图，bit0..3 为轮位 1..4 */
     uint32_t rejected_angles[WHEEL_COUNT]; /* 未刷新时间戳的异常帧数 */
     int16_t wheel_current[WHEEL_COUNT]; /* 最近可信的 C620 实际电流原始值 */
+    YzReceipt receipt;
+    uint8_t fd_replies; /* 单批失能响应，不能替代整批确认 */
 } YzFeedback;
 
 typedef enum {
@@ -103,6 +109,7 @@ typedef struct {
     int16_t current[WHEEL_COUNT];   /* C620 原始单位 */
     float track_radps[YZ_SIDES], leg_rad[YZ_SIDES]; /* 驱动器坐标 */
     float leg_wire_rad[YZ_SIDES], leg_wire_radps[YZ_SIDES]; /* MIT 串级分配 */
+    float leg_assist_nm[YZ_SIDES]; /* 电机坐标系，仅标定后的受载阶段 */
     int32_t neutral_ms[YZ_SIDES];  /* MIT 零速时，上、下中央码累计时间差 */
     ChassisVelocity_TypeDef measured; /* 平地轮速反算 */
 } YzOutput;

@@ -51,7 +51,9 @@ def decode(blob):
             'after': motor(30) if a[14 + 30*9] else None}
 
 
-def compile_image(tmp, params=None, bus=None, *, joint=False):
+def compile_image(tmp, params=None, bus=None, *, joint=False, pose=False):
+    if pose and not joint:
+        raise ValueError('姿态采集只可配合 CAN1 只读联检')
     if joint and (params is not None or bus != 1):
         raise ValueError('联检只允许 CAN1 读请求')
     elf, binary = tmp / 'ram.elf', tmp / 'ram.bin'
@@ -63,6 +65,8 @@ def compile_image(tmp, params=None, bus=None, *, joint=False):
         cmd.append(f"-DDM_SCAN_BUS={bus}u")
     if joint:
         cmd.append('-DDM_JOINT=1')
+    if pose:
+        cmd.append('-DDM_POSE=1')
     if params:
         cmd += ['-DDM_ALLOW_ID=1'] + [f'-DDM_{k}={v}u' for k, v in params.items()]
     subprocess.run(cmd, check=True, cwd=HERE, timeout=30)
@@ -84,9 +88,12 @@ def decode_joint(blob):
     return result
 
 
-def run(tmp, serial, params, bus, *, joint=False):
-    binary, sp, pc = compile_image(tmp, params, bus, joint=joint)
+def run(tmp, serial, params, bus, *, joint=False, pose=False):
+    binary, sp, pc = compile_image(tmp, params, bus, joint=joint, pose=pose)
     words = WORDS + (dm_joint.WORDS if joint else 0)
+    if pose:
+        import dm_pose
+        words += dm_pose.WORDS
     if not re.fullmatch('[A-Za-z0-9_-]{1,80}', serial):
         raise ValueError('调试器序列号无效')
     # 禁用监听端口。固件仅从二进制写入 SRAM。reset halt 后无 reset run。
@@ -130,7 +137,11 @@ shutdown
     if p.returncode or 'SRAM_DONE' not in p.stdout or 'Error:' in p.stdout:
         raise RuntimeError(p.stdout)
     blob = (tmp / 'report.bin').read_bytes()
-    out = decode_joint(blob) if joint else decode(blob)
+    if pose:
+        out = decode_joint(blob[:-4*dm_pose.WORDS])
+        out.update(dm_pose.decode(blob[-4*dm_pose.WORDS:]))
+    else:
+        out = decode_joint(blob) if joint else decode(blob)
     out.update(scan_bus=bus, probe_suffix=serial[-4:], timestamp=datetime.now(timezone.utc).isoformat(),
                ram_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(), request=params)
     return out
@@ -205,8 +216,9 @@ def sequence(scan, bus, count, pairs, execute):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument('action', choices=['build', 'scan', 'check', 'set', 'batch'])
-    parser.add_argument('--from-json', type=Path, help='check 离线复核既有联检记录，不使用调试器')
+    parser.add_argument('action', choices=['build', 'scan', 'check', 'pose', 'set', 'batch'])
+    parser.add_argument('--from-json', type=Path, help='check 或 pose 复核既有采集记录，不使用调试器')
+    parser.add_argument('--field-legs', action='store_true', help='pose 对比本车落地与自然下垂参考')
     parser.add_argument('--serial', help='CMSIS-DAP 序列号')
     parser.add_argument('--pause-board', action='store_true', help='原程序会暂停，C 板复位后恢复')
     parser.add_argument('--single-dm', action='store_true', help='已确认只有一台达妙通电且失能')
@@ -217,8 +229,52 @@ def main(argv=None):
     parser.add_argument('--map', nargs='+', help='每台填 旧ID=新ID')
     parser.add_argument('--all-disabled', action='store_true', help='已确认总线上的达妙全部失能')
     args = parser.parse_args(argv)
-    if args.from_json is not None and args.action != 'check':
-        parser.error('--from-json 只可用于 check')
+    if args.from_json is not None and args.action not in ('check', 'pose'):
+        parser.error('--from-json 只可用于 check 或 pose')
+    if args.field_legs and args.action != 'pose':
+        parser.error('--field-legs 只可用于 pose')
+    if args.action == 'pose':
+        if any((args.old, args.new, args.single_dm, args.count, args.map)):
+            parser.error('pose 不接受改号参数')
+        import dm_pose
+        if args.from_json is not None:
+            if args.serial is not None or args.pause_board or args.bus is not None or args.all_disabled:
+                parser.error('复查采集文件时不接受硬件参数')
+            data = json.loads(args.from_json.read_text(encoding='utf-8'))
+            if not isinstance(data, dict) or not isinstance(data.get('pose'), list):
+                raise ValueError('缺少姿态采样')
+            data.pop('leg_observation', None)
+            data.pop('wheel_speed_flags', None)
+        else:
+            if not args.serial or not args.pause_board or args.bus != 1 or not args.all_disabled:
+                parser.error('现场 pose 需要 --serial --pause-board --bus 1 --all-disabled')
+            if (args.field_legs and hashlib.sha256(args.serial.encode()).hexdigest() !=
+                    'a80431a8cdd99b6bdfa8f8fdde7af629ae4fbdfb6482b1d60a981824051c719e'):
+                parser.error('这组参考只适用于本车 2834')
+            with tempfile.TemporaryDirectory() as path:
+                data = run(Path(path), args.serial, None, 1, joint=True, pose=True)
+        if args.field_legs and data.get('probe_suffix') != '2834':
+            raise ValueError('无法匹配本车采样来源')
+        data['assessment'] = dm_joint.assess(data)
+        try:
+            data['summary'] = dm_pose.summarize(data['pose'])
+            if args.field_legs:
+                data['wheel_speed_flags'] = [
+                    w['esc'] for w in data['wheels']['ids']
+                    if w['peak_abs_rpm'] >= dm_pose.FIELD_ROTOR_RPM]
+            data['capture_ok'] = (data['assessment']['passed'] and
+                                  not data.get('wheel_speed_flags') and
+                                  all(d['stable'] for d in data['summary']) and
+                                  len(data['timeout_raw']) == 4 and None not in data['timeout_raw'] and
+                                  len(data['refresh_group_us']) == dm_pose.ROUNDS and all(data['refresh_group_us']))
+            # 整组筛选仍决定退出码。履带抖动不抹去独立有效的静态后腿读数。
+            if (args.field_legs and data['assessment']['passed'] and
+                    all(d['stable'] for d in data['summary'][2:])):
+                data['leg_observation'] = dm_pose.leg_observation(data['pose'])
+        except (KeyError, TypeError, IndexError, AttributeError) as exc:
+            raise ValueError('姿态文件格式不完整') from exc
+        print(json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False))
+        return 0 if data['capture_ok'] else 2
     if args.action == 'check':
         if any((args.old, args.new, args.single_dm, args.count, args.map, args.all_disabled)):
             parser.error('check 不接受改号参数')
@@ -241,6 +297,8 @@ def main(argv=None):
             print(f'SRAM scan build OK ({f.stat().st_size} bytes)')
             f, _, _ = compile_image(Path(path), bus=1, joint=True)
             print(f'SRAM CAN1 check build OK ({f.stat().st_size} bytes)')
+            f, _, _ = compile_image(Path(path), bus=1, joint=True, pose=True)
+            print(f'SRAM CAN1 pose build OK ({f.stat().st_size} bytes)')
         return 0
     if not args.serial or not args.pause_board:
         parser.error('需要 --serial 和 --pause-board，C 板原程序将被暂停')

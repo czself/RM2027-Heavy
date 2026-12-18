@@ -43,10 +43,12 @@
 #define YZ_LEG_KP     0.0f
 #define YZ_LEG_KD     0.0f
 #define YZ_ZERO_MASTER_VERIFIED 0  /* 未验证每个 4 ms 周期四次独立应答，不允许共享 */
-#define YZ_TRACK_LEFT  { {1, 5, 0}, 0, {12.5f, 30.0f, 10.0f} }
-#define YZ_TRACK_RIGHT { {1, 6, 0}, 0, {12.5f, 30.0f, 10.0f} }
+/* 2026-12-17 断电拨动实测。下段靠近后腿时，5 号位置码减小、6 号增大。
+ * yz_track_motor_radps 已处理外啮合反向。逐轴正反点动有反馈，双侧联动待测。 */
+#define YZ_TRACK_LEFT  { {1, 5,  1}, 0, {12.5f, 30.0f, 10.0f} }
+#define YZ_TRACK_RIGHT { {1, 6, -1}, 0, {12.5f, 30.0f, 10.0f} }
 /* 2026-12-17，工装下伸时曲柄角减小，7 号反馈增加、8 号减少。
- * 仅确认方向。零偏、曲柄最小角和最大角仍待测，单位 rad。 */
+ * 逐轴主动短距上收时 7 减、8 增。主动下伸、零偏和曲柄角边界待测，单位 rad。 */
 #define YZ_LEG_LEFT    { { {1, 7, -1}, 0, {12.5f, 10.0f, 28.0f} }, 0, 0, 0 }
 #define YZ_LEG_RIGHT   { { {1, 8,  1}, 0, {12.5f, 10.0f, 28.0f} }, 0, 0, 0 }
 #define YZ_TRACK_MAX_RADPS 0.0f

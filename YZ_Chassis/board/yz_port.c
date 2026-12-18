@@ -160,6 +160,17 @@ static bool leg_frame(YzFrame *f, const YzChassis *c, unsigned i)
         cmd.PositionRad = fminf(hi - bin, fmaxf(lo + bin, pos + .5f * bin));
         /* 截断编码前加半格，端点内缩保留一格。静止保持原始中央码。 */
         if (v != 0) cmd.VelocityRadps = fmaxf(-max + step, fminf(max, v + .5f * step));
+        if (c->cfg.field.mode) {
+            const float down=-l->dm.motor.sign;
+            const float bias=down*c->out.leg_assist_nm[i];
+            const float cap=c->cfg.field.assist_limit_nm[i];
+            if (!(bias>=0 && bias<=cap)) return false;
+            /* 对称取最近码，给零偏和限幅各留半格。无补偿时仍使用原编码。 */
+            if (bias>0) {
+                const float half=l->dm.range.TorqueMaxNm/4095.f;
+                cmd.TorqueNm=down*fminf(bias,cap-half)+half;
+            }
+        }
     }
     return DM_EncodeMIT(&l->dm.range, &cmd, f->data) &&
            (!cascade || leg_equilibrium(f->data, &l->dm.range, lo, hi));

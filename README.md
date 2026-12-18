@@ -1,10 +1,12 @@
 # 重装
 
-RoboMaster 2027 高校联盟赛 3v3 单底盘工程。使用一块 RoboMaster C 板（STM32F407IGH6），通过 CAN1 连接四个麦轮、两条前履带和两条后腿。ET08 遥控器通过 RF206S 接入 USART3。
+RoboMaster 2027 高校联盟赛 3v3 单底盘工程。使用一块 RoboMaster C 板（STM32F407IGH6），通过 CAN1 连接四个麦轮、两条前履带和两条后腿。可单独构建 [DAP 键鼠版](YZ_Chassis/README.md#dap-键鼠操作)或 ET08 遥控器版。
 
 [八电机串级与精度对照](review/precision.md) · [底盘控制与接线](YZ_Chassis/README.md) · [上阶复核](review/README.md) · [标定表](YZ_Chassis/board/yz_calibration.h)
 
 ## 当前状态
+
+**[重装 200 mm 试验包](YZ_Chassis/tools/step200/README.md)** 已分开单轴方向、双腿空载、承重回落和整车试阶。实车上阶只接受 200 mm，键鼠和遥控各有独立固件。已实测两侧履带分别正反转、后腿分别短距上收及 SA 撤销键鼠许可。下伸、双腿同步、带动力急停和上阶尚未验收。可在仓库根目录运行 `python3 -B YZ_Chassis/tools/step200/build_kit.py build/step200-kit` 离线编译并检查锁定包。
 
 **R5 四轮遥控版** 已接入 [FreeRTOS 调度与调参指南](YZ_Chassis/RTOS.md)。用 `pio run -e cboard_yz_rtos` 编译。R5 保留 R4 的串级控制、IMU 和三档速度，尚未上板。
 
@@ -17,6 +19,14 @@ RoboMaster 2027 高校联盟赛 3v3 单底盘工程。使用一块 RoboMaster C 
 **默认静默监听。** 整车标定版的四轮、上阶和达妙共用反馈号三项核验开关均为 0。导轮承重和后轮登顶需要操作手分别确认。打滑时，电机反馈无法独立证明车轮已越过台沿。关停或故障失能会解除电机主动支撑。
 
 ## 离线验证
+
+键鼠窗口默认连接本机仿真。窗口获得焦点后按 T 解锁，等到“平地行驶”再按住空格配合 WASD、Q/E 或鼠标右键横移。Esc 关停。键鼠上阶固定为 200 mm，关停时按 5 选档，按 T 解锁，再按住空格推进。导轮承重和后轮登顶各需停稳确认一次。
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --target yz_keys -j 2
+python3 -B YZ_Chassis/tools/keyboard.py
+```
 
 在仓库根目录执行。需要 CMake 3.16 及以上、C11 编译器和 Python 3。以下命令不会连接硬件。
 
@@ -58,6 +68,11 @@ pio run -e cboard_yz_standalone -j 2
 | `cboard_yz_standalone` | R3，CAN1 四轮独立驾驶 |
 | `cboard_yz_rtos` | R5，FreeRTOS 调度的 ET08 四轮串级与 IMU 航向控制 |
 | `cboard_yz_imu` | R4，四轮串级加底盘 IMU 航向和角速度闭环 |
+| `cboard_yz_keyboard` | DAP 键鼠四轮低速驾驶，ET08 的 SA 负责关停和联锁 |
+| `cboard_yz_manual` | [FreeRTOS 手动键鼠](YZ_Chassis/MANUAL.md)，四轮与履带分档，后腿只读观测 |
+| `cboard_yz_pair_free` | DAP 双腿空载同步试验，仅允许后腿输出，未标定锁定 |
+| `cboard_yz_pair_load` | DAP 双腿承重与回落试验，未标定锁定 |
+| `cboard_yz_keyboard_full` | DAP 键鼠 200 mm 整车试验版，带 ET08 SA 联锁，当前标定下保持静默 |
 | `cboard_yz_drive` | 整车标定版，含上阶状态机与输出保护，当前标定下保持静默 |
 
 ## 代码入口

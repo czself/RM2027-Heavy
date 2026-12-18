@@ -3,7 +3,9 @@
 #include "dm_probe.h"
 
 volatile DmReport report __attribute__((section(".report")));
-#ifdef DM_JOINT
+#ifdef DM_POSE
+_Static_assert(sizeof(DmReport) == (378 + 16 * 4 * 6 + 5 + 16) * 4, "pose report format");
+#elif defined(DM_JOINT)
 _Static_assert(sizeof(DmReport) == 378 * 4, "joint report format");
 #else
 _Static_assert(sizeof(DmReport) == 310 * 4, "report format");
@@ -160,6 +162,10 @@ static TxStatus transmit(CAN_TypeDef *dev, uint32_t lo, uint32_t hi)
         reg == DM_VERSION || reg == DM_P || reg == DM_V || reg == DM_T)) {
         /* 默认固件只包含此分支。 */
     }
+#ifdef DM_POSE
+    else if (dev == CAN1 && report.phase == 2 && pose_query(lo, hi))
+        dlc = op == DM_REFRESH ? 8 : 4;
+#endif
 #ifdef DM_ALLOW_ID
     else if (op == DM_WRITE && reg == DM_ESC && hi >= 1 && hi <= DM_MAX &&
              report.phase == 4) dlc = 8;
@@ -221,7 +227,12 @@ static TxStatus transmit(CAN_TypeDef *dev, uint32_t lo, uint32_t hi)
 static bool submit_read(CAN_TypeDef *dev, uint32_t lo, uint32_t hi)
 {
     if (report.phase != 2) return transmit(dev, lo, hi) == TX_OK; /* 内部回环 */
-    if (dev != CAN1 || hi || ((lo >> 16) & 255u) != DM_READ) return false;
+    if (dev != CAN1 || hi) return false;
+#ifdef DM_POSE
+    if (((lo >> 16) & 255u) != DM_READ && !pose_query(lo, hi)) return false;
+#else
+    if (((lo >> 16) & 255u) != DM_READ) return false;
+#endif
     const uint32_t start = timestamp();
     DmTx status;
     for (unsigned retry = 0; ; ++retry) {
@@ -270,6 +281,13 @@ bool exchange(uint32_t bus, uint32_t lo, uint32_t hi, DmReply *reply)
         dev->RF0R = CAN_RF0R_RFOM0;
         report.rx[b]++;
         if ((rir & 6u) || (r.len != 8 && r.len != 4)) continue;
+#ifdef DM_POSE
+        if (((lo >> 16) & 255u) == DM_REFRESH) {
+            if (r.src != 0 || r.len != 8 || (r.lo & 15u) != (lo & 15u)) continue;
+            *reply = r;
+            return true;
+        }
+#endif
         if (r.lo == lo || (((lo >> 16) & 255) == DM_WRITE &&
                           r.lo == ((lo & 0xffff0000u) | hi))) {
             *reply = r;
@@ -278,6 +296,57 @@ bool exchange(uint32_t bus, uint32_t lo, uint32_t hi, DmReply *reply)
     }
     return false;
 }
+
+#ifdef DM_POSE
+/* 全部电机共用反馈号 0，每次仅允许一个查询在途。只读，不使能或写零。 */
+static void capture_pose(void)
+{
+    if (report.total != 4 || report.errors || report.tx_fail[0]) return;
+    for (unsigned i = 0; i < 4; ++i) {
+        volatile DmFound *d = &report.found[i];
+        if (d->id != 5+i || d->master || d->mode != 1 || d->valid != 3) return;
+        DmReply r;
+        uint32_t lo = d->id | (DM_READ << 16) | (DM_TIMEOUT_RID << 24);
+        if (exchange(1, lo, 0, &r) && !r.src && r.len == 8 && r.lo == lo) {
+            report.timeout_valid |= 1u << i;
+            report.timeout_raw[i] = r.hi;
+        }
+    }
+    for (unsigned n = 0; n < DM_ROUNDS; ++n) {
+        for (unsigned i = 0; i < 4; ++i) {
+            volatile DmPose *p = &report.poses[n][i];
+            const unsigned id = 5 + i;
+            DmReply r;
+            for (unsigned reg = DM_PM; reg <= DM_XOUT; ++reg) {
+                uint32_t lo = id | (DM_READ << 16) | (reg << 24);
+                if (!exchange(1, lo, 0, &r) || r.src || r.len != 8 || r.lo != lo) continue;
+                if (reg == DM_PM) p->pm = r.hi;
+                else p->xout = r.hi;
+                p->valid |= 1u << (reg - DM_PM);
+            }
+            if (!p->valid || report.errors || report.tx_fail[0]) return;
+        }
+        /* 只测四条状态查询耗时，不等价于 MIT 控制帧回包验收。 */
+        const uint32_t start = timestamp();
+        static const unsigned order[] = {0, 2, 1, 3};
+        for (unsigned j = 0; j < 4; ++j) {
+            unsigned i = order[j], id = 5 + i;
+            volatile DmPose *p = &report.poses[n][i];
+            DmReply r;
+            p->us = (timestamp() - epoch) / 84u;
+            if (exchange(1, id | (DM_REFRESH << 16), 0, &r)) {
+                p->lo = r.lo;
+                p->hi = r.hi;
+                p->valid |= 4;
+                if ((r.lo & 255u) != id) return; /* 非失能或异常，停止采集 */
+            }
+            if (!(p->valid & 4) || report.errors || report.tx_fail[0]) return;
+        }
+        report.group_us[n] = (timestamp() - start) / 84u;
+        delay_ms(20);
+    }
+}
+#endif
 
 /* 回环自检期间 SILM=1，CAN_TX 保持隐性。随后仅监听，再开始读寄存器。 */
 static bool diagnostics(void)
@@ -329,6 +398,23 @@ void run(void)
 #endif
         delay_ms(120);
         scan();
+#ifdef DM_POSE
+        capture_pose();
+#if defined(YZ_DM_LEG_BENCH)
+        extern void dm_leg_bench(void (*service)(void), uint32_t wheel_epoch);
+        dm_leg_bench(drain_wheels, epoch);
+#elif defined(YZ_DM_TRACK_BENCH)
+        extern void dm_track_bench(void (*service)(void), uint32_t wheel_epoch);
+        dm_track_bench(drain_wheels, epoch);
+#elif defined(YZ_DM_STOP_PROBE)
+        /* 仅独立构建的失能检查镜像链接此入口。dm_id 的常规目标不定义该宏。 */
+        extern void dm_stop_probe(void (*service)(void), uint32_t wheel_epoch);
+        dm_stop_probe(drain_wheels, epoch);
+#elif defined(YZ_DM_CAPTURE)
+        extern void dm_capture(void (*service)(void), uint32_t wheel_epoch);
+        dm_capture(drain_wheels, epoch);
+#endif
+#endif
 #ifdef DM_JOINT
         while (!expired(epoch, 1200)) drain_wheels();
         report.joint.duration = (timestamp() - epoch) / 84u;
@@ -344,6 +430,11 @@ void run(void)
         CAN2->MCR |= CAN_MCR_INRQ;
     }
     __DMB();
+#if defined(YZ_DM_TRACK_BENCH) || defined(YZ_DM_PAIR_STOP) || defined(YZ_DM_LEG_BENCH)
+    RCC->APB1RSTR |= RCC_APB1RSTR_CAN1RST | RCC_APB1RSTR_CAN2RST;
+    RCC->APB1ENR &= ~(RCC_APB1ENR_CAN1EN | RCC_APB1ENR_CAN2EN);
+    __DMB();
+#endif
     report.phase = 0x59445a31;
     idle();
 }

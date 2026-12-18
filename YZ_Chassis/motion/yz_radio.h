@@ -8,6 +8,7 @@ typedef enum { YZ_UP, YZ_MIDDLE, YZ_DOWN } YzSwitch;
 typedef struct {
     bool valid, enabled, proceed;     /* SA 上、SD 上 */
     bool sd_transition;              /* 过渡期间暂停，不算一次下拨 */
+    bool keyboard, confirm;          /* 实车键鼠承重确认键，与继续键分开 */
     YzSwitch mode, height;           /* SB、SC */
     bool flat_only;                   /* 独立四轮遥控版固定平地模式 */
     YzSwitch sb_position;             /* 物理 SB 仍参与 SA 过渡码校验 */
@@ -18,7 +19,7 @@ typedef struct {
 
 static inline bool yz_radio_neutral(const YzRadio *r)
 {
-    return !r->sd_transition && !r->proceed &&
+    return !r->sd_transition && !r->proceed && !r->confirm &&
            !r->forward && !r->left && !r->yaw && !r->extend;
 }
 

@@ -2,6 +2,7 @@
 #define YZ_CONTROL_H
 
 #include "motion/yz_frames.h"
+#include "motion/yz_imu.h"
 
 /* 仅控制任务读写。中断和其他任务通过队列传值。 */
 typedef struct {

@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools/dm_id'))
 import dm_id as cli
+import dm_pose
 from dm_joint import assess
 
 
@@ -31,6 +32,74 @@ def fixture():
 
 
 class Checks(unittest.TestCase):
+    def test_relative_leg(self):
+        for axis,ground,hanging,span in ((7,33968,37505,77.307993),(8,30141,26521,79.122119)):
+            self.assertEqual(dm_pose.relative_leg(axis,ground)['extension_deg'],0)
+            end=dm_pose.relative_leg(axis,hanging)
+            self.assertAlmostEqual(end['extension_deg'],span,places=6)
+            self.assertTrue(end['within_observed_span'])
+            side=1 if axis==7 else -1
+            self.assertEqual(dm_pose.relative_leg(axis,ground+100*side)['extension_codes'],100)
+            self.assertFalse(dm_pose.relative_leg(axis,hanging+side)['within_observed_span'])
+            self.assertLess(dm_pose.relative_leg(axis,ground-side)['extension_deg'],0)
+        for axis,code in ((5,0),(7,-1),(8,65536),(7,float('nan'))):
+            with self.assertRaises(ValueError):
+                dm_pose.relative_leg(axis,code)
+
+    def test_hanging_repeat(self):
+        def observe(right):
+            rows=[]
+            for i in range(dm_pose.ROUNDS):
+                for axis,code in ((5,39011),(6,34206),(7,37505),(8,right[i % len(right)])):
+                    raw=struct.pack('>BH5B',axis,code,128,8,0,22,22)
+                    rows.append(dict(id=axis,source=axis,status=0,valid=7,
+                                     raw=raw.hex(),rad=(code/65535-.5)*25))
+            result=dm_pose.leg_observation(rows)
+            self.assertFalse(result['motion_permitted'])
+            self.assertEqual(result['legs'][0]['state'],'hanging_reference')
+            return result['legs'][1]
+        for code in (26510,26516,26521,26522):
+            self.assertEqual(observe([code])['state'],'hanging_reference')
+        self.assertAlmostEqual(observe([26521])['to_hanging_deg'],.2404263274)
+        self.assertEqual(observe([26523])['state'],'between_references')
+        self.assertEqual(observe([26522,26523])['state'],'outside_or_uncertain')
+        self.assertEqual(observe([26508])['state'],'outside_or_uncertain')
+        self.assertEqual(observe([30141])['state'],'ground_reference')
+
+    def test_pose(self):
+        packet = bytearray()
+        for i in range(dm_pose.ROUNDS):
+            for motor in range(5, 9):
+                raw = bytes([motor, 0x80, 0, 0x80, 0x08, 0, 22, 22])
+                packet += struct.pack('<IIff8s', 100 + i*20000, 7, 0, .4, raw)
+        packet += struct.pack('<5I', 15, 0, 0, 0, 0)
+        packet += struct.pack('<I', 1800) * dm_pose.ROUNDS
+        data = dm_pose.decode(packet)
+        samples = data['pose']
+        self.assertEqual(data['timeout_raw'], [0] * 4)
+        self.assertTrue(all(r['stable'] for r in dm_pose.summarize(samples)))
+        for k, v in (('valid', 0), ('source', 8), ('status', 1), ('status', 9), ('pm', .1),
+                     ('xout', None), ('us', 50000), ('rad_s', .12), ('rad', -.2)):
+            bad = deepcopy(samples)
+            bad[0][k] = v
+            self.assertFalse(dm_pose.summarize(bad)[0]['stable'], k)
+        with self.assertRaises(ValueError):
+            dm_pose.decode(packet[:-1])
+        packet[8:12] = struct.pack('<f', float('nan'))
+        self.assertIsNone(dm_pose.decode(packet)['pose'][0]['pm'])
+
+    @patch('dm_id.subprocess.run', side_effect=AssertionError('unexpected hardware/tool access'))
+    def test_pose_guards(self, _):
+        args = ['pose', '--serial', 'X', '--pause-board', '--bus', '1']
+        with redirect_stderr(io.StringIO()):
+            for cmd in (args, args + ['--all-disabled', '--new', '6'],
+                        args[:-1] + ['2', '--all-disabled']):
+                with self.assertRaises(SystemExit):
+                    cli.main(cmd)
+        for params, joint in ((None, False), ({'OLD': 1}, True)):
+            with self.assertRaises(ValueError):
+                cli.compile_image(Path('.'), params, 1, joint=joint, pose=True)
+
     def setUp(self):
         self.data = cli.decode_joint(fixture())
         self.data.update(scan_bus=1, request=None)

@@ -56,7 +56,7 @@ F407 使用 4 位抢占优先级。CAN1 RX0 与 PC5 为 5，USART3 和接收 DMA
 ## 调参和查问题
 
 - **车速、加速度、轮环、航向环** 在 [yz_tuning.h](yz_tuning.h)。表内轮序为右前 1、左前 2、左后 3、右后 4。SC 下、中、上分别给定 0.18、0.36、0.60 m/s，转向为 0.40、0.80、1.20 rad/s。
-- **实车方向、IMU 朝向和关节参数** 在 [yz_calibration.h](board/yz_calibration.h)。[yz_settings.c](board/drive/yz_settings.c) 绑定本版四轮配置。履带方向、后腿零偏、行程和承重阈值仍需独立实测。
+- **实车方向、IMU 朝向和关节参数** 在 [yz_calibration.h](board/yz_calibration.h)。[yz_settings.c](board/drive/yz_settings.c) 绑定本版四轮配置。断电拨动履带下段靠近后腿时，左侧 5 号位置码减小，右侧 6 号增大。还需实测带动力转向和停机、后腿零偏、行程及承重阈值。
 - **反馈阈值** 在 [yz_chassis.h](yz_chassis.h)。SA 下拨、遥控失联、持续缺轮、反馈越限等仍会撤销驱动。IMU 缺样时撤销航向修正，轮环与遥控继续运行。原有操作和校准见[驾驶说明](README.md#四轮独立驾驶)与 [IMU 说明](IMU.md)。
 - **计时和故障** 可从 USART1 以 115200 8N1 查看 `YZ rtos`、`YZ imu=` 和 `YZ axis=`。调试器读数仅用于观测。驾驶期间避免暂停处理器。
 

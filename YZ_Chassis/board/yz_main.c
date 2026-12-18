@@ -8,6 +8,9 @@
 #ifdef YZ_DRIVE_BOARD
 #include "drive/yz_io.h"
 #include "drive/yz_settings.h"
+#if YZ_FIELD_BOARD
+#include "drive/yz_record.h"
+#endif
 #if YZ_CHASSIS_IMU
 #include "drive/yz_bmi088.h"
 #include "yz_calibration.h"
@@ -71,6 +74,9 @@ static void start_bus(CAN_HandleTypeDef *can, uint32_t bank)
     const bool tx = active_bus(bank == 0 ? 1 : 2);
     can->Init.Mode = tx ? CAN_MODE_NORMAL : CAN_MODE_SILENT;
     can->Init.AutoRetransmission = tx ? ENABLE : DISABLE;
+#if YZ_FIELD_BOARD
+    if (chassis->cfg.field.mode) can->Init.AutoRetransmission = DISABLE;
+#endif
 #if YZ_STANDALONE_WHEELS
     can->Init.AutoBusOff = tx ? ENABLE : DISABLE;
 #endif
@@ -115,11 +121,32 @@ static void drain(CAN_HandleTypeDef *can, uint8_t bus)
             ++errors[bus - 1];
             break;
         }
-        if (h.IDE != CAN_ID_STD || h.RTR != CAN_RTR_DATA || h.DLC > 8) continue;
+        if (h.IDE != CAN_ID_STD || h.RTR != CAN_RTR_DATA || h.DLC > 8) {
+#if YZ_FIELD_BOARD
+            if (calibrated && chassis->cfg.field.mode && bus==1) ++errors[0];
+#endif
+            continue;
+        }
         f.id = (uint16_t)h.StdId;
         f.dlc = (uint8_t)h.DLC;
         uint32_t now = HAL_GetTick();
         observe(&f, now);
+#if YZ_FIELD_BOARD
+        if (calibrated && chassis->cfg.field.mode && bus==1) {
+            if (f.id==0) {
+                const YzReason why=yz_io_dm_reply(&f,now);
+                if (why!=YZ_OK) {
+                    yz_io_cancel();
+                    yz_motion_abort(&motion,now,why);
+                }
+                continue;
+            }
+            if (f.id<0x201 || f.id>0x204 || f.dlc!=8) {
+                ++errors[0];
+                continue;
+            }
+        }
+#endif
         if (!yz_receive(chassis, &feedback, &f, now)) continue;
 #ifdef YZ_DRIVE_BOARD
         yz_io_feedback(&f);
@@ -297,6 +324,10 @@ int main(void)
     if (!yz_drive_profile(&cfg, &tune) || !yz_io_init()) Error_Handler();
     calibrated = yz_motion_init(&motion, &cfg, &tune) &&
                  yz_bind(&devices, &cfg, &hcan1, &hcan2);
+#if YZ_FIELD_BOARD
+    if (calibrated && cfg.field.mode)
+        calibrated=yz_io_bind_field(&motion,&feedback);
+#endif
 #if YZ_STANDALONE_WHEELS
     yz_standalone_status.initialized = calibrated;
     yz_standalone_status.groups = cfg.groups;
@@ -322,14 +353,16 @@ int main(void)
 #ifdef YZ_DRIVE_BOARD
         const bool due = now - last >= YZ_TICK_MS;
         if (calibrated) {
-#if YZ_STANDALONE_WHEELS
+#if YZ_STANDALONE_WHEELS || YZ_FIELD_BOARD
             if (__HAL_CAN_GET_FLAG(&hcan1, CAN_FLAG_BOF) &&
-                (yz_io_busy() || motion.stage == YZ_STARTING || chassis->state == YZ_RUNNING))
+                (yz_io_busy() || motion.stage == YZ_STARTING || chassis->state == YZ_RUNNING ||
+                 motion.stage == YZ_PREFLIGHT || motion.field.engaged))
                 cancel_batch(now, YZ_TRANSPORT);
 #endif
             const bool rx_fault = (e1 != errors[0] && active_bus(1)) ||
                                   (e2 != errors[1] && active_bus(2));
-            if (rx_fault && (motion.stage == YZ_STARTING || chassis->state == YZ_RUNNING))
+            if (rx_fault && (motion.stage == YZ_STARTING || chassis->state == YZ_RUNNING ||
+                             motion.stage == YZ_PREFLIGHT || motion.field.engaged))
                 cancel_batch(now, YZ_RX_FAULT);
             YzReason why = yz_io_poll(!due, &motion, &feedback);
             if (why != YZ_OK) cancel_batch(now, why);
@@ -348,7 +381,14 @@ int main(void)
                 yz_motion_imu(&motion, now, new_imu ? &sample : NULL, &radio, &feedback);
 #endif
                 yz_motion_tick(&motion, now, &radio, &feedback);
+#if YZ_FIELD_BOARD
+                if (cfg.field.mode)
+                    yz_record_tick(&motion,&feedback,DWT->CYCCNT,yz_io_longest_us());
+#endif
                 submit_outputs(now);
+#if YZ_DAP_KEYBOARD
+                yz_io_report(&motion);
+#endif
             }
         }
 #else

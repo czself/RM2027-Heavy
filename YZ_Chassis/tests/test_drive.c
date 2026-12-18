@@ -39,6 +39,19 @@ static void measured(const YzConfig *cfg)
     }
 }
 
+/* 本车断电拨动履带时的反馈符号。下段向车尾对应大带轮前进。
+ * 经过实际齿比再比较，防止在安装方向中重复计算外啮合反向。 */
+static void track_orientation(const YzConfig *cfg)
+{
+    const int forward[YZ_SIDES] = { -1, 1 };
+    for (unsigned side = 0; side < YZ_SIDES; ++side) {
+        const YzMotor motor = cfg->track[side].motor;
+        CHECK(motor.bus == 1 && motor.id == 5 + side);
+        CHECK(motor.sign * yz_track_motor_radps(1.0f) * forward[side] > 0);
+        CHECK(motor.sign * yz_track_motor_radps(-1.0f) * forward[side] < 0);
+    }
+}
+
 static void advance(YzSim *s, unsigned ticks)
 {
     const YzTuning *t = &s->motion.tune;
@@ -289,6 +302,7 @@ int main(void)
     YzSim s;
     CHECK(yz_drive_profile(&cfg, &t));
     measured(&cfg);
+    track_orientation(&cfg);
     CHECK(yz_sim_init(&s, YZ_WHEELS, 0));
 #if YZ_STANDALONE_WHEELS
     CHECK(cfg.wheel_current_only && cfg.groups == YZ_WHEELS && cfg.loops.enabled);

@@ -7,7 +7,7 @@ set(CMAKE_C_EXTENSIONS OFF)
 add_library(yz_chassis STATIC
     yz_geometry.c yz_can.c yz_chassis.c yz_cascade.c
     motion/yz_imu.c
-    motion/yz_radio.c motion/yz_motion.c motion/yz_power.c
+    motion/yz_radio.c motion/yz_keyboard.c motion/yz_motion.c motion/yz_field.c motion/yz_power.c
     ../RC_Control_Computation/ET08.c
     ../Wheel_kinematics/MecanumWheel.c
     ../Extern/Classic/Chassis_SpeedControl.c
@@ -21,11 +21,16 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 
 # Linux-only fixture. The firmware uses the actual HAL and its own main.
-add_library(yz_port STATIC board/yz_port.c board/yz_profile.c board/drive/yz_settings.c motion/yz_frames.c
+add_library(yz_port STATIC board/yz_port.c board/yz_profile.c board/drive/yz_settings.c board/drive/yz_link.c motion/yz_frames.c
     ../Motor_Drivers/3508_Driver.c ../Motor_Drivers/DM_ControlMode.c
     ../Motor_Drivers/DM_J4310_2EC_Driver.c ../Motor_Drivers/DM_J4340_2EC_Driver.c)
 target_include_directories(yz_port PUBLIC tests/host)
 target_link_libraries(yz_port PUBLIC yz_chassis)
+
+# 仅构建单轴短测控制逻辑，不链接常驻驾驶程序或 CAN 发送器。
+add_library(yz_dm_trial STATIC EXCLUDE_FROM_ALL tools/dm_trial/trial.c ../Motor_Drivers/DM_ControlMode.c)
+target_link_libraries(yz_dm_trial PUBLIC yz_chassis)
+target_include_directories(yz_dm_trial PUBLIC tools/dm_trial)
 
 add_executable(yz_preview tools/preview.c)
 target_link_libraries(yz_preview PRIVATE yz_chassis)
@@ -38,9 +43,13 @@ target_link_libraries(yz_plant PUBLIC yz_port)
 add_executable(yz_sim sim/main.c sim/slalom.c)
 target_link_libraries(yz_sim PRIVATE yz_plant)
 
+set_target_properties(yz_chassis yz_port yz_plant PROPERTIES POSITION_INDEPENDENT_CODE ON)
+add_library(yz_keys SHARED sim/keyboard.c board/drive/yz_settings.c)
+target_compile_definitions(yz_keys PRIVATE YZ_STANDALONE_WHEELS=1)
+target_link_libraries(yz_keys PRIVATE yz_plant)
+
 option(YZ_CYCLES "Build the optional MuJoCo host bridge" OFF)
 if(YZ_CYCLES)
-    set_target_properties(yz_chassis yz_port yz_plant PROPERTIES POSITION_INDEPENDENT_CODE ON)
     add_library(yz_cycles SHARED sim/cycles.c)
     target_link_libraries(yz_cycles PRIVATE yz_plant)
     add_library(yz_cycles_cascade SHARED sim/cycles.c)
@@ -61,6 +70,8 @@ if(BUILD_TESTING)
     add_test(NAME can1_counters COMMAND yz_joint_test)
     find_package(Python3 QUIET COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
+        add_test(NAME keyboard_sim COMMAND ${Python3_EXECUTABLE} -B
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_keyboard.py $<TARGET_FILE:yz_keys>)
         add_test(NAME dm_batch COMMAND ${Python3_EXECUTABLE} -B
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_dm_cli.py)
         add_test(NAME can1_replay COMMAND ${Python3_EXECUTABLE} -B
@@ -69,6 +80,67 @@ if(BUILD_TESTING)
     add_executable(yz_test tests/test_chassis.c tests/port_checks.c)
     target_link_libraries(yz_test PRIVATE yz_port)
     add_test(NAME yz_chassis COMMAND yz_test)
+    # 固定报文、时间戳和状态切片。无电机模型，也无外部设备访问。
+    add_executable(yz_step200_test tests/test_step200.c board/drive/yz_record.c)
+    target_link_libraries(yz_step200_test PRIVATE yz_port)
+    if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(yz_step200_test PRIVATE -Wall -Wextra -Werror -Wpedantic)
+    endif()
+    add_test(NAME step200_contract COMMAND yz_step200_test)
+    add_executable(yz_axis_test tests/test_trial_axis.c)
+    target_link_libraries(yz_axis_test PRIVATE yz_dm_trial)
+    add_test(NAME axis_contract COMMAND yz_axis_test)
+    add_executable(yz_track_pair_test tests/test_track_pair.c tools/dm_trial/track_pair.c)
+    target_include_directories(yz_track_pair_test PRIVATE tools/dm_trial)
+    add_test(NAME track_pair_contract COMMAND yz_track_pair_test)
+    add_executable(yz_leg_pair_test tests/test_leg_pair.c tools/dm_trial/leg_pair.c)
+    target_include_directories(yz_leg_pair_test PRIVATE tools/dm_trial)
+    add_test(NAME leg_pair_contract COMMAND yz_leg_pair_test)
+    add_executable(yz_leg_pair32_test tests/test_leg_pair.c tools/dm_trial/leg_pair.c)
+    target_include_directories(yz_leg_pair32_test PRIVATE tools/dm_trial)
+    target_compile_definitions(yz_leg_pair32_test PRIVATE YZ_LEG_UP_32)
+    add_test(NAME leg_pair32_contract COMMAND yz_leg_pair32_test)
+    add_executable(yz_leg_trim_test tests/test_leg_pair.c tools/dm_trial/leg_pair.c)
+    target_include_directories(yz_leg_trim_test PRIVATE tools/dm_trial)
+    target_compile_definitions(yz_leg_trim_test PRIVATE YZ_LEG_UP_32 YZ_LEG_TRIM_LEFT)
+    add_test(NAME leg_trim_contract COMMAND yz_leg_trim_test)
+    add_executable(yz_leg_lead_test tests/test_leg_pair.c tools/dm_trial/leg_pair.c)
+    target_include_directories(yz_leg_lead_test PRIVATE tools/dm_trial)
+    target_compile_definitions(yz_leg_lead_test PRIVATE YZ_LEG_UP_32 YZ_LEG_TRIM_LEFT YZ_LEG_LEAD_CUT)
+    add_test(NAME leg_lead_contract COMMAND yz_leg_lead_test)
+    add_executable(yz_leg_early_test tests/test_leg_pair.c tools/dm_trial/leg_pair.c)
+    target_include_directories(yz_leg_early_test PRIVATE tools/dm_trial)
+    target_compile_definitions(yz_leg_early_test PRIVATE YZ_LEG_UP_32 YZ_LEG_TRIM_LEFT YZ_LEG_LEAD_CUT YZ_LEG_EARLY_CUT)
+    add_test(NAME leg_early_contract COMMAND yz_leg_early_test)
+    add_executable(yz_leg_soft_test tests/test_leg_pair.c tools/dm_trial/leg_pair.c)
+    target_include_directories(yz_leg_soft_test PRIVATE tools/dm_trial)
+    target_compile_definitions(yz_leg_soft_test PRIVATE YZ_LEG_UP_32 YZ_LEG_TRIM_LEFT YZ_LEG_LEAD_CUT YZ_LEG_EARLY_CUT YZ_LEG_SOFT_LEFT)
+    add_test(NAME leg_soft_contract COMMAND yz_leg_soft_test)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME track_preflight_log COMMAND ${Python3_EXECUTABLE} -B
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_track_preflight.py)
+        add_test(NAME step200_tools COMMAND ${Python3_EXECUTABLE} -B
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_step200_tools.py $<TARGET_FILE:yz_step200_test>)
+        add_test(NAME keyboard_transport COMMAND ${Python3_EXECUTABLE} -B
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_keyboard.py unused Transport)
+    endif()
+    foreach(target free load up step radio)
+        set(check yz_check_${target})
+        add_executable(${check} tools/step200/check_settings.c board/drive/yz_settings.c)
+        target_link_libraries(${check} PRIVATE yz_port)
+        target_compile_definitions(${check} PRIVATE YZ_DRIVE_BOARD=1)
+        if(NOT target STREQUAL "radio")
+            target_compile_definitions(${check} PRIVATE YZ_DAP_KEYBOARD=1)
+        endif()
+        if(target STREQUAL "free")
+            target_compile_definitions(${check} PRIVATE YZ_PAIR_TRIAL=1)
+        elseif(target STREQUAL "load")
+            target_compile_definitions(${check} PRIVATE YZ_PAIR_TRIAL=2)
+        elseif(target STREQUAL "up")
+            target_compile_definitions(${check} PRIVATE YZ_PAIR_TRIAL=3)
+        endif()
+        add_test(NAME field_config_${target} COMMAND ${check})
+    endforeach()
     add_executable(yz_motion_test tests/test_motion.c)
     target_link_libraries(yz_motion_test PRIVATE yz_plant)
     add_test(NAME motion_faults COMMAND yz_motion_test)
@@ -128,6 +200,40 @@ if(BUILD_TESTING)
     target_include_directories(yz_standalone_io_test PRIVATE tests/io)
     target_link_libraries(yz_standalone_io_test PRIVATE yz_chassis)
     add_test(NAME standalone_io COMMAND yz_standalone_io_test)
+    add_executable(yz_keyboard_io_test tests/test_io.c board/drive/yz_io.c)
+    target_compile_definitions(yz_keyboard_io_test PRIVATE YZ_DAP_KEYBOARD=1 YZ_STANDALONE_WHEELS=1)
+    target_include_directories(yz_keyboard_io_test PRIVATE tests/io)
+    target_link_libraries(yz_keyboard_io_test PRIVATE yz_chassis)
+    add_test(NAME keyboard_io COMMAND yz_keyboard_io_test)
+    add_executable(yz_track_keys_test tests/test_track_keys.c motion/yz_track_keys.c motion/yz_still.c)
+    target_link_libraries(yz_track_keys_test PRIVATE yz_chassis)
+    add_test(NAME manual_track_keys COMMAND yz_track_keys_test)
+    add_executable(yz_still_test tests/test_still.c motion/yz_still.c)
+    target_link_libraries(yz_still_test PRIVATE yz_chassis)
+    add_test(NAME track_still COMMAND yz_still_test)
+    add_test(NAME manual_keyboard COMMAND ${Python3_EXECUTABLE} -B
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_manual_keyboard.py)
+    find_program(YZ_MANUAL_XVFB Xvfb)
+    if(YZ_MANUAL_XVFB AND Python3_Interpreter_FOUND)
+        add_test(NAME manual_keyboard_gui COMMAND ${Python3_EXECUTABLE} -B
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_manual_keyboard_gui.py
+            --output ${CMAKE_CURRENT_BINARY_DIR}/manual-keyboard-gui.json)
+        set_tests_properties(manual_keyboard_gui PROPERTIES TIMEOUT 12)
+    endif()
+    add_test(NAME manual_snapshot COMMAND ${Python3_EXECUTABLE} -B
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_manual_snapshot.py)
+    add_executable(yz_manual_io_test tests/test_io.c board/drive/yz_io.c)
+    target_compile_definitions(yz_manual_io_test PRIVATE
+        YZ_DAP_KEYBOARD=1 YZ_STANDALONE_WHEELS=1 YZ_MANUAL_KEYS=1)
+    target_include_directories(yz_manual_io_test PRIVATE tests/io)
+    target_link_libraries(yz_manual_io_test PRIVATE yz_chassis)
+    add_test(NAME manual_keyboard_io COMMAND yz_manual_io_test)
+    add_executable(yz_field_io_test tests/test_io.c board/drive/yz_io.c
+        board/drive/yz_link.c board/drive/yz_record.c)
+    target_compile_definitions(yz_field_io_test PRIVATE YZ_DAP_KEYBOARD=1 YZ_DRIVE_BOARD=1)
+    target_include_directories(yz_field_io_test PRIVATE tests/io)
+    target_link_libraries(yz_field_io_test PRIVATE yz_chassis)
+    add_test(NAME field_board_io COMMAND yz_field_io_test)
 
     add_test(NAME preview_left COMMAND yz_preview 0 1 0 2 3)
     set_tests_properties(preview_left PROPERTIES PASS_REGULAR_EXPRESSION "left=-4.000 rad/s, right=-6.000 rad/s")

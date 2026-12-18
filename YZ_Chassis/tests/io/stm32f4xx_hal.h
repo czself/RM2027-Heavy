@@ -5,7 +5,7 @@
 #include <stddef.h>
 
 typedef enum { HAL_OK, HAL_ERROR, HAL_BUSY } HAL_StatusTypeDef;
-typedef struct { uint32_t TSR; } CAN_TypeDef;
+typedef struct { uint32_t TSR, MCR; } CAN_TypeDef;
 typedef struct {
     CAN_TypeDef *Instance;
     struct { uint32_t Mode; } Init;
@@ -55,4 +55,16 @@ HAL_StatusTypeDef HAL_CAN_AddTxMessage(CAN_HandleTypeDef *, const CAN_TxHeaderTy
 HAL_StatusTypeDef HAL_CAN_AbortTxRequest(CAN_HandleTypeDef *, uint32_t);
 uint32_t HAL_CAN_GetTxMailboxesFreeLevel(const CAN_HandleTypeDef *);
 uint32_t HAL_CAN_IsTxMessagePending(const CAN_HandleTypeDef *, uint32_t);
+#if defined(YZ_DRIVE_BOARD) && !YZ_STANDALONE_WHEELS
+enum { CAN_TSR_RQCP0=1, CAN_TSR_RQCP1=256, CAN_TSR_RQCP2=65536,
+       CAN_RX_FIFO0=0, CAN_MCR_NART=16, DWT_CTRL_CYCCNTENA_Msk=1, CoreDebug_DEMCR_TRCENA_Msk=1 };
+typedef struct { uint32_t CYCCNT, CTRL, DEMCR; } TestClock;
+extern TestClock field_clock;
+extern uint32_t SystemCoreClock;
+#define DWT (&field_clock)
+#define CoreDebug (&field_clock)
+#define __DSB() ((void)0)
+#define __ISB() ((void)++DWT->CYCCNT)
+uint32_t HAL_CAN_GetRxFifoFillLevel(const CAN_HandleTypeDef *, uint32_t);
+#endif
 #endif

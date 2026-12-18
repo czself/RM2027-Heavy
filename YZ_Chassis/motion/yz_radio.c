@@ -12,7 +12,7 @@ static float axis(int raw)
 void yz_radio_offline(YzRadio *r)
 {
     if (!r) return;
-    r->valid = r->enabled = r->proceed = r->sd_transition = false;
+    r->valid = r->enabled = r->proceed = r->sd_transition = r->confirm = false;
     r->forward = r->left = r->yaw = r->extend = 0;
     ++r->breaks;
 }

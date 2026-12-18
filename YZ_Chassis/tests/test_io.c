@@ -73,8 +73,9 @@ HAL_StatusTypeDef HAL_CAN_AddTxMessage(CAN_HandleTypeDef *can, const CAN_TxHeade
 {
     unsigned b = index_of(can);
     CHECK(!busy[b] && h->RTR == CAN_RTR_DATA && h->IDE == CAN_ID_STD);
-    CHECK(h->DLC == 8 && (h->StdId == d[0] + 0x100u || h->StdId == 0x200 ||
-                          (h->StdId >= 5 && h->StdId <= 8)));
+    if (h->StdId==0x7ff) CHECK(h->DLC==4 && d[2]==0x33);
+    else CHECK(h->DLC == 8 && (h->StdId == d[0] + 0x100u || h->StdId == 0x200 ||
+                               (h->StdId >= 5 && h->StdId <= 8)));
     if (fail_tx) return HAL_ERROR;
     last_id[b] = h->StdId;
     *mailbox = 1u << (sent[b]++ % 3);
@@ -89,6 +90,161 @@ static void complete(unsigned b)
     busy[b] = 0;
 }
 
+#if YZ_DAP_KEYBOARD
+#include "yz_keyboard.h"
+#if YZ_MANUAL_KEYS
+static void receive_test(void)
+{
+    YzRadio r;
+    YzMotion m={.mode=YZ_DOWN,.stage=YZ_DRIVE};
+    m.core.cfg.groups=YZ_WHEELS;
+    m.core.state=YZ_RUNNING;
+    YzFeedback fb={0};
+    const YzPreview batch={.count=1,.frame={{.bus=1,.dlc=8,.id=0x200}}};
+    /* The manual image receives no UART frames and does not start DBUS DMA. */
+    CHECK(yz_io_init() && !requests && !rx && !yz_dap.magic);
+    yz_io_report(&m);
+    CHECK(yz_dap.magic==0x594b3204);
+    yz_dap.input=1u<<24;
+    yz_io_read(&r);
+    yz_io_report(&m);
+    CHECK(r.valid && r.keyboard && !r.enabled && yz_radio_neutral(&r));
+    CHECK(((yz_dap.status>>20)&3)==3 && !requests && !rx);
+    yz_dap.input=(2u<<24)|YK_ARM;
+    yz_io_read(&r);
+    CHECK(r.valid && r.enabled && yz_radio_neutral(&r));
+    yz_dap.input=(3u<<24)|YK_ARM|YK_SPACE|YK_W;
+    yz_io_read(&r);
+    CHECK(r.valid && r.enabled && r.proceed && r.forward>0 && !r.left && !r.yaw);
+    m.breaks=r.breaks;
+    CHECK(yz_io_queue(&batch));
+    /* The desktop's Esc/X path produces a fresh off frame. It cancels even
+     * an already queued batch before any CAN output is submitted. */
+    yz_dap.input=4u<<24;
+    CHECK(yz_io_poll(true,&m,&fb)==YZ_INTERLOCK && !yz_io_busy() && !sent[0]);
+    yz_io_read(&r);
+    CHECK(r.valid && !r.enabled && yz_radio_neutral(&r));
+    yz_dap.input=(5u<<24)|YK_ARM;
+    yz_io_read(&r);
+    CHECK(r.valid && r.enabled && yz_radio_neutral(&r));
+    yz_dap.input=(6u<<24)|YK_ARM|YK_SPACE|YK_W;
+    yz_io_read(&r);
+    CHECK(r.valid && r.enabled && r.proceed && r.forward>0);
+    m.breaks=r.breaks;
+    tick+=YZ_RADIO_TIMEOUT_MS-1;
+    yz_io_read(&r);
+    CHECK(r.valid && r.enabled && r.proceed);
+    CHECK(yz_io_queue(&batch));
+    ++tick;
+    m.last_ms=tick;
+    CHECK(yz_io_poll(true,&m,&fb)==YZ_LINK && !yz_io_busy() && !sent[0]);
+    yz_io_read(&r);
+    CHECK(!r.valid && !r.enabled && !r.proceed && !r.forward);
+    /* An armed frame cannot recover from the stale stream by itself. */
+    yz_dap.input=(7u<<24)|YK_ARM;
+    yz_io_read(&r);
+    CHECK(!r.valid && !r.enabled);
+    yz_dap.input=8u<<24;
+    yz_io_read(&r);
+    CHECK(r.valid && !r.enabled);
+    yz_dap.input=(9u<<24)|YK_ARM;
+    yz_io_read(&r);
+    CHECK(r.valid && r.enabled && yz_radio_neutral(&r));
+    CHECK(!requests && !rx);
+}
+#else
+#include "field_samples.h"
+
+static void remote(const uint8_t *data)
+{
+    memcpy(rx, data, ET08_FRAME_BYTES);
+    HAL_UARTEx_RxEventCallback(&huart3, ET08_FRAME_BYTES);
+}
+static void receive_test(void)
+{
+    YzRadio r;
+    YzMotion m = {.mode = YZ_DOWN, .stage = YZ_DRIVE};
+    m.core.cfg.groups = YZ_WHEELS;
+    m.core.state = YZ_RUNNING;
+    YzFeedback fb = {0};
+    CHECK(yz_io_init() && requests == 1 && rx && !yz_dap.magic);
+    yz_io_report(&m);
+    CHECK(yz_dap.magic == 0x594b3204);
+    remote(sa_high);
+    yz_io_read(&r);
+    yz_io_report(&m);
+    CHECK(!r.valid && ((yz_dap.status >> 20) & 3) == 1);
+    remote(rest);
+    yz_io_read(&r);
+    remote(sa_mid);
+    yz_io_read(&r);
+    remote(sa_high);
+    yz_dap.input = (1u << 24) | (YK_STEP_200 << 12);
+    yz_io_read(&r);
+    CHECK(!r.valid);
+    yz_dap.input = (2u << 24);
+    yz_io_read(&r);
+    CHECK(r.valid && !r.enabled);
+    yz_dap.input = (3u << 24) | YK_ARM;
+    yz_io_read(&r);
+    CHECK(r.valid && r.enabled);
+    m.breaks = r.breaks;
+    YzPreview batch = {.count = 1, .frame = {{.bus = 1, .dlc = 8, .id = 0x200}}};
+    CHECK(yz_io_queue(&batch));
+    yz_dap.input = (4u << 24);
+    CHECK(yz_io_poll(true, &m, &fb) == YZ_INTERLOCK && !yz_io_busy() && !sent[0]);
+    yz_dap.input = (5u << 24) | YK_ARM;
+    yz_io_read(&r);
+    CHECK(r.enabled);
+    m.breaks = r.breaks;
+    tick += YZ_RADIO_TIMEOUT_MS - 1;
+    remote(sa_high);
+    ++tick;
+    m.last_ms = tick;
+    CHECK(yz_io_queue(&batch));
+    CHECK(yz_io_poll(true, &m, &fb) == YZ_LINK && !yz_io_busy() && !sent[0]);
+    yz_dap.input = (6u << 24) | YK_ARM;
+    yz_io_read(&r);
+    CHECK(!r.valid);
+    yz_dap.input = 7u << 24;
+    yz_io_read(&r);
+    yz_dap.input = (8u << 24) | YK_ARM;
+    yz_io_read(&r);
+    CHECK(r.enabled);
+    m.breaks = r.breaks;
+    CHECK(yz_io_queue(&batch));
+    memcpy(rx, rest, 25);
+    memcpy(rx+25, sa_high, 25);
+    HAL_UARTEx_RxEventCallback(&huart3, 50);
+    CHECK(yz_io_poll(true, &m, &fb) == YZ_LINK && !yz_io_busy() && !sent[0]);
+    yz_io_read(&r);
+    CHECK(!r.valid && !r.enabled);
+    remote(rest);
+    yz_io_read(&r);
+    remote(sa_high);
+    yz_dap.input = (9u << 24) | YK_ARM;
+    yz_io_read(&r);
+    CHECK(!r.valid && !r.enabled);
+    yz_dap.input = 10u << 24;
+    yz_io_read(&r);
+    yz_dap.input = (11u << 24) | YK_ARM;
+    yz_io_read(&r);
+    CHECK(r.enabled);
+    remote(lost);
+    yz_io_read(&r);
+    CHECK(!r.valid && !r.enabled);
+    remote(rest);
+    yz_io_read(&r);
+    remote(sa_high);
+    yz_dap.input = 12u << 24;
+    yz_io_read(&r);
+    tick += YZ_RADIO_TIMEOUT_MS;
+    yz_dap.input = (13u << 24) | YK_ARM;
+    yz_io_read(&r);
+    CHECK(!r.valid && !r.enabled);
+}
+#endif
+#else
 static void receive_test(void)
 {
     CHECK(yz_io_init());
@@ -127,6 +283,7 @@ static void receive_test(void)
     CHECK(requests == before + 1 && !radio.valid && !dma.half_interrupt);
 }
 
+#endif
 /* 独立测试邮箱调度时不运行控制器，使用无输出状态。 */
 static bool poll_transport(bool send)
 {
@@ -134,7 +291,87 @@ static bool poll_transport(bool send)
     return yz_io_poll(send, &idle, &(YzFeedback){0}) == YZ_OK;
 }
 
-#if YZ_STANDALONE_WHEELS
+#if YZ_FIELD_BOARD
+#include "board/drive/yz_link.h"
+TestClock field_clock;
+uint32_t SystemCoreClock;
+static unsigned queued_rx;
+uint32_t HAL_CAN_GetRxFifoFillLevel(const CAN_HandleTypeDef *c, uint32_t fifo)
+{
+    CHECK(c==&hcan1 && !fifo);
+    return queued_rx;
+}
+
+int main(void)
+{
+    YzMotion m={.stage=YZ_PREFLIGHT,.mode=YZ_MIDDLE,.height=YZ_DOWN};
+    m.core.cfg.field.mode=YZ_PAIR_FREE;
+    m.core.cfg.groups=YZ_WHEELS|YZ_LEGS;
+    YzFeedback fb={0};
+    YzRadio r;
+    YzPreview q={.count=4,.serial_master_zero=true};
+    const unsigned order[]={5,7,6,8};
+    for (unsigned i=0;i<4;i++) {
+        fb.wheel[i].valid=fb.encoder[i].valid=true;
+        q.frame[i]=(YzFrame){.id=0x7ff,.bus=1,.dlc=4,.data={order[i],0,0x33,8}};
+    }
+    CHECK(yz_io_init());
+    CHECK(!yz_io_bind_field(&m,&fb));
+    SystemCoreClock=168000000;
+    CHECK(yz_io_bind_field(&m,&fb) && !yz_io_bind_field(&m,&fb));
+    yz_io_report(&m);
+    CHECK(yz_dap.magic==0x594b3301u);
+    remote(rest); yz_io_read(&r);
+    remote(sa_high);
+    uint32_t word=1u<<24 | 1u<<12;
+    yz_dap.input=word;
+    yz_io_read(&r);
+    CHECK(r.valid && !r.enabled);
+    yz_dap.input=(word+=1u<<24)|YK_ARM;
+    yz_io_read(&r);
+    CHECK(r.enabled && r.mode==YZ_MIDDLE);
+    m.breaks=r.breaks;
+    CHECK(yz_io_queue(&q));
+    CHECK(yz_io_poll(true,&m,&fb)==YZ_TRANSPORT && !sent[0]); /* no NART */
+    hw[0].MCR=CAN_MCR_NART;
+    CHECK(yz_io_queue(&q));
+    queued_rx=1;
+    CHECK(yz_io_poll(true,&m,&fb)==YZ_OK && !sent[0]);
+    queued_rx=0;
+    CHECK(yz_io_poll(true,&m,&fb)==YZ_OK && sent[0]==1);
+    hw[0].TSR=5; busy[0]=0; DWT->CYCCNT+=20000;
+    CHECK(yz_io_poll(true,&m,&fb)==YZ_OK && sent[0]==1); /* ALST only */
+    for (unsigned i=0;i<4;i++) {
+        CHECK(yz_io_poll(true,&m,&fb)==YZ_OK && busy[0] && last_id[0]==0x7ff);
+        unsigned box=busy[0];
+        complete(0);
+        hw[0].TSR|=box==1 ? 1 : box==2 ? 256 : 65536;
+        DWT->CYCCNT+=20000;
+        CHECK(yz_io_poll(true,&m,&fb)==YZ_OK && !busy[0]);
+        YzFrame a={.dlc=8,.bus=1,.data={order[i],0,0x33,8,order[i]}};
+        DWT->CYCCNT+=42000;
+        CHECK(yz_io_dm_reply(&a,tick)==YZ_OK);
+    }
+    CHECK(fb.receipt.kind==YZ_BATCH_REG && fb.receipt.mask==15 && !yz_io_busy());
+    CHECK(yz_io_queue(&q));
+    CHECK(yz_io_poll(true,&m,&fb)==YZ_OK && busy[0]);
+    yz_dap.input=(word+=1u<<24);
+    CHECK(yz_io_poll(true,&m,&fb)==YZ_OK && aborted[0] && yz_io_busy());
+    CHECK(!yz_io_queue(&q));
+    complete(0);
+    CHECK(yz_io_poll(true,&m,&fb)==YZ_OK && !yz_io_busy() && !fb.receipt.mask);
+    yz_io_read(&r);
+    CHECK(r.valid && !r.enabled);
+    yz_dap.input=(word+=1u<<24)|YK_ARM;
+    yz_io_read(&r);
+    m.breaks=r.breaks;
+    CHECK(yz_io_queue(&q));
+    remote(lost);
+    CHECK(yz_io_poll(true,&m,&fb)==YZ_LINK && !yz_io_busy());
+    printf("field board IO %u assertions\n",checks);
+    return 0;
+}
+#elif YZ_STANDALONE_WHEELS
 int main(void)
 {
     receive_test();
@@ -166,7 +403,7 @@ int main(void)
         }
     }
     CHECK(sent[0] == 8 && !sent[1]);
-    printf("PASS: standalone TX allowlist, +/-980 limits and ET08, %u checks\n", checks);
+    printf("PASS: standalone TX allowlist, +/-980 limits and input, %u checks\n", checks);
     return 0;
 }
 #else

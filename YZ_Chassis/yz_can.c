@@ -126,10 +126,13 @@ bool yz_receive(const YzChassis *c, YzFeedback *fb, const YzFrame *f, uint32_t n
             /* 先检查同帧的转速、电流和温度，即使角度无效也不能丢掉越限。 */
             const int word = (int)be16(p + 4);
             const int current = word < 32768 ? word : word - 65536;
-            if (cfg->wheel_current_only) {
-                const int trip = cfg->sc_speed ? YZ_FAST_TRIP : YZ_RPM_TRIP;
-                if (!p[6] || p[6] >= YZ_TEMP_TRIP || fabsf(rpm) > trip ||
-                    current < -YZ_CURRENT_TRIP || current > YZ_CURRENT_TRIP) {
+            if (cfg->wheel_current_only || cfg->field.mode) {
+                const int trip = cfg->field.mode ? cfg->field.rotor_trip_rpm :
+                                 (cfg->sc_speed ? YZ_FAST_TRIP : YZ_RPM_TRIP);
+                const int amp = cfg->field.mode ? cfg->field.current_trip : YZ_CURRENT_TRIP;
+                const int temp = cfg->field.mode ? cfg->field.wheel_temp : YZ_TEMP_TRIP;
+                if (!p[6] || p[6] >= temp || fabsf(rpm) > trip ||
+                    current < -amp || current > amp) {
                     fb->wheel_trip |= 1u << i;
                     prev->fault = true;
                     return true;
@@ -160,7 +163,9 @@ bool yz_receive(const YzChassis *c, YzFeedback *fb, const YzFrame *f, uint32_t n
     }
     for (unsigned i = 0; i < YZ_SIDES; ++i) {
         for (unsigned leg = 0; leg < 2; ++leg) {
-            if (!(cfg->groups & (leg ? YZ_LEGS : YZ_TRACKS))) continue;
+            /* 双腿专用版只查询履带的失能状态，不开放履带组输出。 */
+            if (!(cfg->groups & (leg ? YZ_LEGS : YZ_TRACKS)) &&
+                !(yz_pair(cfg->field.mode) && !leg)) continue;
             const YzDm *d = leg ? &cfg->leg[i].dm : &cfg->track[i];
             if (!matches(d, f)) continue;
             const unsigned vel = ((unsigned)p[3] << 4) | (p[4] >> 4);
@@ -171,9 +176,21 @@ bool yz_receive(const YzChassis *c, YzFeedback *fb, const YzFrame *f, uint32_t n
             if (!fb->dm_trip && (status > 1 || unexpected_off)) fb->dm_trip = p[0];
             *s = (YzSample){.stamp_ms = now, .valid = true,
                 .dm_status = status, .fault = status != 1u, /* 仅已使能且无故障时允许进入输出计算 */
+                .mos_temp = p[6], .rotor_temp = p[7],
                 .speed = signed_value(vel, 4095, d->range.VelocityMaxRadps),
                 .position_rad = signed_value(be16(p + 1), 65535, d->range.PositionMaxRad),
                 .torque_nm = signed_value(tq, 4095, d->range.TorqueMaxNm)};
+            if (cfg->field.mode) {
+                const unsigned k = (leg ? 2u : 0u) + i;
+                const YzFieldLimits *lim = &cfg->field;
+                if (!p[6] || !p[7] || p[6] >= lim->dm_temp[k] || p[7] >= lim->dm_temp[k] ||
+                    fabsf(s->speed) >= lim->speed_trip_radps[k] ||
+                    fabsf(s->torque_nm) >= lim->torque_trip_nm[k] ||
+                    (yz_pair(lim->mode) && !leg && status != 0)) {
+                    if (!fb->dm_trip) fb->dm_trip = p[0];
+                    s->fault = true;
+                }
+            }
             return true;
         }
     }

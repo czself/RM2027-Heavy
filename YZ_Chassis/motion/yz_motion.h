@@ -12,13 +12,16 @@ enum { YZ_TICK_MS = 4 }; /* 上层 250 Hz，电流/位置命令均用实际时�
 typedef enum {
     YZ_LOCKED, YZ_READY, YZ_STARTING, YZ_DRIVE, YZ_MANUAL, YZ_WAIT,
     YZ_SEEK, YZ_LIFT, YZ_CROSS, YZ_SETTLE, YZ_CONFIRM, YZ_RETRACT,
-    YZ_EXIT, YZ_LEVEL, YZ_VERIFY, YZ_DONE, YZ_FAULT
+    YZ_EXIT, YZ_LEVEL, YZ_VERIFY, YZ_DONE, YZ_FAULT,
+    YZ_PREFLIGHT, YZ_REFRESH, YZ_PAIR_WAIT, YZ_PAIR_EXTEND, YZ_PAIR_HOLD,
+    YZ_PAIR_CONFIRM, YZ_PAIR_RETURN, YZ_PAIR_SETTLE, YZ_DISABLING
 } YzStage;
 
 typedef enum {
     YZ_OK, YZ_CONFIG, YZ_LINK, YZ_INTERLOCK, YZ_NO_LEGS, YZ_START_TIMEOUT,
     YZ_POSE, YZ_SKEW, YZ_TIMEOUT, YZ_TRAVEL, YZ_CONTROL, YZ_TRANSPORT, YZ_DM_FAULT, YZ_POWER,
-    YZ_LEG_LAG, YZ_TRACK_LAG, YZ_CONTACT, YZ_WHEELS_MISSING, YZ_RX_FAULT
+    YZ_LEG_LAG, YZ_TRACK_LAG, YZ_CONTACT, YZ_WHEELS_MISSING, YZ_RX_FAULT,
+    YZ_PROTECTION, YZ_LOAD, YZ_SUPPORT, YZ_REPLY, YZ_UNCONFIRMED
 } YzReason;
 
 typedef struct {
@@ -46,10 +49,11 @@ typedef struct {
     uint32_t last_ms, guard_ms, breaks, stage_ms, dwell_ms;
     uint32_t pauses, stick_events, lost;
     uint32_t sample_ms[WHEEL_COUNT + 2 * YZ_SIDES], dwell_start_ms;
-    uint32_t track_ms[YZ_SIDES], leg_ms[YZ_SIDES], load_ms;
+    uint32_t track_ms[YZ_SIDES], leg_ms[YZ_SIDES], load_ms, track_split_ms;
     uint8_t lagged_dm, missing_wheels;  /* 缺轮位图，bit0..3 对应右前、左前、左后、右后 */
-    bool paused, confirmed_down, free_running, settled;
+    bool paused, confirmed_down, free_running, settled, lift_wait_tracks;
     bool sd_was_up, dwelling, recheck_stop;
+    YzFieldState field;
 #if YZ_CHASSIS_IMU
     YzImu imu;
 #endif
@@ -64,6 +68,8 @@ YzTuning yz_tuning_defaults(void);
 bool yz_motion_init(YzMotion *m, const YzConfig *cfg, const YzTuning *tune);
 YzStage yz_motion_tick(YzMotion *m, uint32_t now, const YzRadio *rc, YzFeedback *fb);
 void yz_motion_abort(YzMotion *m, uint32_t now, YzReason reason);
+/* 内部阶段切换共用的里程和连续样本清理。 */
+void yz_motion_enter(YzMotion *m, YzStage stage);
 const char *yz_stage_name(YzStage stage);
 float yz_step_height(YzSwitch selection);
 #endif
