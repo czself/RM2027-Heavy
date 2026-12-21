@@ -1,8 +1,11 @@
-# 重装
+# RoboMaster 2027 重装底盘 · 八电机控制与上阶仿真
 
-RoboMaster 2027 高校联盟赛 3v3 单底盘工程。使用一块 RoboMaster C 板（STM32F407IGH6），通过 CAN1 连接四个麦轮、两条前履带和两条后腿。可单独构建 [DAP 键鼠版](YZ_Chassis/README.md#dap-键鼠操作)或 ET08 遥控器版。
+一块 STM32F407 C 板通过 CAN1 控制四个麦克纳姆轮、两条前履带和两条后腿。平地移动主要靠四轮，上阶时还要协调履带牵引和后腿支撑。工程提供 [DAP 键鼠版](YZ_Chassis/README.md#dap-键鼠操作)和 ET08 遥控器版。
 
-[八电机串级与精度对照](review/precision.md) · [底盘控制与接线](YZ_Chassis/README.md) · [上阶复核](review/README.md) · [标定表](YZ_Chassis/board/yz_calibration.h)
+- **八轴如何协同。** [四连杆几何](YZ_Chassis/yz_geometry.c)描述后腿机构，[串级控制](YZ_Chassis/yz_cascade.c)逐轴处理编码器角度、位置偏差与速度目标。可用[精度对照工具](review/precision.md)比较八台电机的目标与反馈。
+- **怎样复核上阶。** [离线仿真](YZ_Chassis/sim/)覆盖 100、150、200 mm 三档台阶。实车已完成八电机静态联检和四轮低速短测，**新版串级控制与带载上阶仍待实车验收**。
+
+[接线与构建](YZ_Chassis/README.md) · [FreeRTOS 调度](YZ_Chassis/RTOS.md) · [上阶复核](review/README.md) · [标定表](YZ_Chassis/board/yz_calibration.h)
 
 ## 当前状态
 
