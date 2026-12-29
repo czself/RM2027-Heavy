@@ -19,7 +19,7 @@
 /* USER CODE END Header */
 /* Define to prevent recursive inclusion -------------------------------------*/
 #ifndef __GPIO_H__
-#define __GPIO_H__                        /*!< 防止重复包含 gpio.h。 */
+#define __GPIO_H__
 
 #ifdef __cplusplus
 extern "C" {

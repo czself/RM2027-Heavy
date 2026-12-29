@@ -18,7 +18,7 @@ typedef enum
   WHEEL_FRONT_LEFT,          /*!< 左前，对应当前底盘 ID2。 */
   WHEEL_REAR_LEFT,           /*!< 左后，对应当前底盘 ID3。 */
   WHEEL_REAR_RIGHT,          /*!< 右后，对应当前底盘 ID4。 */
-  WHEEL_COUNT
+  WHEEL_COUNT                  /*!< 四轮数组长度，不对应实际轮位。 */
 } WheelIndex_TypeDef;
 
 typedef struct

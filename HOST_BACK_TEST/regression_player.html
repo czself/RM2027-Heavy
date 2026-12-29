@@ -1,0 +1,63 @@
+<section class="charts" id="replay"><div class="panel">
+<style>#replay .controls{display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px;margin:10px 0}#replay button,#replay select{font:inherit;padding:7px 12px;border:1px solid #b3c7c8;border-radius:8px;background:white;color:#173d49;cursor:pointer;max-width:100%}#replay #rp-play{background:#166b62;color:white}#replay input[type=range]{flex:1;min-width:95px}#replay .track{display:flex;gap:2px;height:24px;background:#e6eff0;border-radius:5px;overflow:hidden}#replay .track span{flex:1;min-width:0}#replay .current{outline:2px solid #112a38;outline-offset:-2px}#replay output{display:block;font-weight:650}#rp-error{color:#a51d3a}</style>
+<h2>测试回放</h2><p>选择场景，点击播放，或拖动进度条逐步查看。浏览器回放已记录的数据，无需连接设备。</p>
+<div class="controls"><label>场景 <select id="rp-scene"></select></label><button id="rp-play" type="button">播放</button><button id="rp-back" type="button">上一步</button><button id="rp-next" type="button">下一步</button><label>速度 <select id="rp-speed"><option value="1">1×</option><option value="2">2×</option><option value="4">4×</option></select></label></div>
+<div class="controls"><label for="rp-seek">进度</label><input id="rp-seek" type="range" min="0" step="1" value="0"><span id="rp-count"></span></div>
+<output id="rp-value"></output><div id="rp-plots"></div>
+<details><summary>回放自己的测试</summary><p>下载示例 JSON，按同样的字段填写测试结果。每一帧可以有一个步骤名称、通过或失败状态，以及任意单位的数值。没有数值的场景会显示步骤状态图。导入仅在本地浏览器生效，刷新可恢复本站数据。</p>
+<div class="controls"><button id="rp-example" type="button">下载示例 JSON</button><label>导入 JSON <input id="rp-file" type="file" accept=".json,application/json"></label><button id="rp-reset" type="button">恢复本站回放</button></div><p id="rp-error" role="status"></p></details></div></section>
+<script type="application/json" id="rp-data">__REPLAY_JSON__</script>
+<script>
+(()=>{'use strict';
+const by=id=>document.getElementById('rp-'+id), origin=JSON.parse(by('data').textContent), ns='http://www.w3.org/2000/svg';
+const example={version:1,scenes:[{name:'电压采集示例',unit:'s',series:[{name:'电压',unit:'V'}],frames:[
+{x:0,label:'输入断开',status:'pass',values:[0]},{x:1,label:'接入参考电压',status:'pass',values:[3.3]},
+{x:2,label:'读数偏离期望值',status:'fail',values:[2.8]}]}]};
+let data=origin, scene, i=0, timer=null, cursors=[], cells=[];
+const states={pass:'通过',fail:'失败',none:'无断言',sample:'采样'};
+function svg(tag,attrs,text){const e=document.createElementNS(ns,tag);for(const [k,v] of Object.entries(attrs))e.setAttribute(k,v);if(text!==undefined)e.textContent=text;return e}
+function pause(){clearTimeout(timer);timer=null;by('play').textContent='播放'}
+function validate(o){
+ if(!o||o.version!==1||!Array.isArray(o.scenes)||!o.scenes.length||o.scenes.length>100)throw Error('需要 version=1 和包含 1 至 100 个场景的 scenes 数组。');
+ const str=v=>typeof v==='string'&&v.length<=300, num=v=>Number.isFinite(v)&&Math.abs(v)<=1e12;let size=0;
+ for(const s of o.scenes){
+ if(!s||!str(s.name)||!s.name||!str(s.unit)||!Array.isArray(s.series)||s.series.length>8||!Array.isArray(s.frames)||!s.frames.length||s.frames.length>5000)throw Error('每个场景需包含名称、横轴单位、最多 8 条序列和 1 至 5000 帧。');
+ if(s.series.some(a=>!a||!str(a.name)||!a.name||!str(a.unit)))throw Error('每条序列需填写 name 和 unit。');
+ size+=s.frames.length;if(size>20000)throw Error('整个文件最多支持 20000 帧。');
+ for(let j=0;j<s.frames.length;j++){const f=s.frames[j];if(!f||!num(f.x)||(j&&f.x<s.frames[j-1].x)||!str(f.label)||!Object.hasOwn(states,f.status)||!Array.isArray(f.values)||f.values.length!==s.series.length||!f.values.every(v=>v===null||num(v)))throw Error('检查帧的 x、label、status 和 values。横轴不可倒退，缺失读数使用 null。');}}
+ return o;
+}
+function redraw(){
+ const area=by('plots');area.replaceChildren();cursors=[];cells=[];
+ const frames=scene.frames, left=48,right=730, t0=frames[0].x, span=frames.at(-1).x-t0;
+ const X=x=>left+(span?(x-t0)/span:0)*(right-left);
+ if(!scene.series.length){const strip=document.createElement('div');strip.className='track';
+ for(const [k,f] of frames.entries()){const e=document.createElement('span');e.style.background=({pass:'#147a68',fail:'#b52944',none:'#86999d',sample:'#37759b'})[f.status];e.title=f.label+' · '+states[f.status];e.onclick=()=>{pause();show(k)};strip.append(e);cells.push(e)}area.append(strip);return}
+ scene.series.forEach((series,n)=>{
+ const title=document.createElement('h3');title.textContent=series.name+(series.unit?'（'+series.unit+'）':'');area.append(title);
+ const pic=svg('svg',{viewBox:'0 0 760 136',role:'img'});pic.append(svg('title',{},title.textContent));area.append(pic);
+ const nums=frames.map(f=>f.values[n]).filter(v=>v!==null);if(!nums.length){pic.append(svg('text',{x:48,y:52},'此序列没有有效读数'));return}
+ const min=Math.min(...nums),max=Math.max(...nums),margin=(max-min)*0.05||0.5,lo=min-margin,hi=max+margin, Y=v=>104-(v-lo)/(hi-lo)*88;
+ for(const v of (min===max?[min]:[min,(min+max)/2,max])){pic.append(svg('path',{d:'M48 '+Y(v)+'H730',class:'axis'}),svg('text',{x:1,y:Y(v)+4},Number(v.toPrecision(4))))}
+ let path='',start=true;
+ for(const f of frames){let v=f.values[n];if(v===null){start=true;continue}const x=X(f.x).toFixed(2),y=Y(v).toFixed(2);path+=start?'M'+x+' '+y:series.step?'H'+x+'V'+y:'L'+x+' '+y;start=false;if(frames.length<=40)pic.append(svg('circle',{cx:x,cy:y,r:2.5,fill:'#246978'}))}
+ pic.append(svg('path',{d:path,fill:'none',stroke:n%2?'#ac5513':'#167567','stroke-width':2.5}),svg('text',{x:left,y:129},t0+' '+scene.unit),svg('text',{x:right,y:129,'text-anchor':'end'},frames.at(-1).x+' '+scene.unit));
+ const cursor=svg('line',{y1:10,y2:110,stroke:'#48286c','stroke-dasharray':'4 3'}),dot=svg('circle',{r:4,fill:'#48286c'});pic.append(cursor,dot);cursors.push(f=>{const x=X(f.x);cursor.setAttribute('x1',x);cursor.setAttribute('x2',x);dot.style.display=f.values[n]===null?'none':'';dot.setAttribute('cx',x);dot.setAttribute('cy',Y(f.values[n]??0))});
+ });
+}
+function show(k){const prev=i;i=Math.max(0,Math.min(k,scene.frames.length-1));const f=scene.frames[i];by('seek').value=i;by('count').textContent=(i+1)+' / '+scene.frames.length;
+ by('value').textContent=[f.x+' '+scene.unit,f.label,states[f.status],...scene.series.map((s,j)=>s.name+' '+(f.values[j]===null?'无读数':f.values[j]+' '+s.unit))].join('　·　');
+ cursors.forEach(update=>update(f));cells[prev]?.classList.remove('current');cells[i]?.classList.add('current');by('back').disabled=i===0;by('next').disabled=i===scene.frames.length-1}
+function choose(){pause();scene=data.scenes[Number(by('scene').value)];i=0;by('seek').max=scene.frames.length-1;by('play').disabled=scene.frames.length===1;redraw();show(0)}
+function load(d){data=d;by('scene').replaceChildren();d.scenes.forEach((s,i)=>{let o=document.createElement('option');o.value=i;o.textContent=s.name;by('scene').append(o)});by('scene').value='0';choose()}
+function advance(){if(i===scene.frames.length-1){pause();return}show(i+1);if(i===scene.frames.length-1){pause();return}schedule()}
+function schedule(){timer=setTimeout(advance,(scene.frames.length>80?90:800)/Number(by('speed').value))}
+by('play').onclick=()=>{if(timer!==null){pause();return}if(i===scene.frames.length-1)show(0);by('play').textContent='暂停';schedule()};
+by('scene').onchange=choose;by('seek').oninput=()=>{pause();show(+by('seek').value)};
+by('back').onclick=()=>{pause();show(i-1)};by('next').onclick=()=>{pause();show(i+1)};
+by('reset').onclick=()=>{load(origin);by('error').textContent='已恢复本站数据。'};
+by('file').onchange=async e=>{const file=e.target.files[0];if(!file)return;pause();try{if(file.size>4*1024*1024)throw Error('文件超过 4 MB。');load(validate(JSON.parse(await file.text())));by('error').textContent='正在查看本地文件：'+file.name}catch(err){by('error').textContent='导入失败：'+err.message}e.target.value=''};
+by('example').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(example,null,2)],{type:'application/json'}));a.download='regression-example.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)};
+load(origin);
+})();
+</script>

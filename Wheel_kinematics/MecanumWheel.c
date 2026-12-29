@@ -2,6 +2,9 @@
 #include <math.h>
 #include <stddef.h>
 
+/**
+ * @brief 正逆解共用的几何检查，排除空指针、非有限尺寸、零半径和非正轮距。
+ */
 static bool ValidGeometry(const MecanumWheel_InitTypeDef *g)
 {
   return g != NULL && isfinite(g->WheelRadiusM) && g->WheelRadiusM > 0.0f &&

@@ -1,5 +1,7 @@
+/** @file ET08.c @brief 沿用步兵解码算法，补充重装接收接口说明。 */
 #include "ET08.h"
 
+/** @brief 由 CH5 或 CH6 原始值查找最近的六档中心，偏差超过 200 时返回未知。 */
 static uint8_t SwitchIndex(uint16_t raw)
 {
   /* 旧队 RF206S 的实测六档中心。容差按最近档位判断。 */

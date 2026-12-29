@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>电脑键鼠输入检查</title>
+<style>
+body{max-width:42rem;margin:8vh auto;padding:1rem;font:18px/1.7 system-ui;color:#172334;background:#f7f9fc}
+#pad{padding:2rem;border:2px solid #98a8b9;border-radius:10px;background:white;user-select:none}
+#pad:focus{outline:3px solid #2871b9}output{font-family:monospace}p{margin:.6rem 0}
+</style>
+<h1>电脑键鼠输入检查</h1>
+<p>点击下面的测试区，然后按住并松开 W，移动鼠标并点击左右键。此页只显示本机输入，不连接串口，也不会发动车辆。</p>
+<div id="pad" tabindex="0" aria-label="键鼠测试区">
+<p id="focusState">等待点击测试区</p>
+<p>当前按键　<output id="keys">无</output></p>
+<p>鼠标按键　<output id="buttons">无</output></p>
+<p>最近移动　<output id="motion">—</output></p>
+</div>
+<script>
+const pad=document.getElementById('pad'), held=new Set();
+const show=(id,value)=>document.getElementById(id).textContent=value;
+function clearInputs(){held.clear();show('keys','无');show('buttons','无');show('motion','—');}
+function key(event){if(event.key==='Tab')return;event.preventDefault();
+ if(event.type==='keydown')held.add(event.code);else held.delete(event.code);
+ show('keys',[...held].join(' + ')||'无');}
+function mouse(event){show('buttons',[[1,'左键'],[2,'右键'],[4,'中键']].filter(([bit])=>event.buttons&bit).map(([,label])=>label).join(' + ')||'无');}
+pad.addEventListener('keydown',key);pad.addEventListener('keyup',key);
+pad.addEventListener('focus',()=>show('focusState','正在读取测试区输入'));
+pad.addEventListener('blur',()=>{clearInputs();show('focusState','已离开测试区');});
+window.addEventListener('blur',clearInputs);
+pad.addEventListener('pointerdown',event=>{pad.focus();pad.setPointerCapture(event.pointerId);mouse(event);});
+pad.addEventListener('pointerup',mouse);pad.addEventListener('pointercancel',clearInputs);
+pad.addEventListener('pointermove',event=>{if(document.activeElement===pad){mouse(event);show('motion',event.movementX+' / '+event.movementY+' px');}});
+pad.addEventListener('contextmenu',event=>event.preventDefault());
+</script></html>

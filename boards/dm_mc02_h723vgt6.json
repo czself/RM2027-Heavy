@@ -1,0 +1,23 @@
+{
+  "name": "Damiao DM-MC02 (STM32H723VGT6)",
+  "vendor": "Damiao",
+  "url": "https://github.com/CZY-06/RM2027",
+  "build": {
+    "cpu": "cortex-m7",
+    "f_cpu": "480000000L",
+    "mcu": "stm32h723vgt6",
+    "extra_flags": "-DSTM32H723xx"
+  },
+  "debug": {
+    "default_tools": ["cmsis-dap"],
+    "jlink_device": "STM32H723VG",
+    "openocd_target": "stm32h7x",
+    "svd_path": "STM32H723.svd"
+  },
+  "upload": {
+    "maximum_ram_size": 327680,
+    "maximum_size": 1048576,
+    "protocol": "cmsis-dap",
+    "protocols": ["cmsis-dap", "stlink"]
+  }
+}

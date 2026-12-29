@@ -1,0 +1,8 @@
+ok IOC and linker scripts unchanged
+ok vendor and startup files unchanged 90
+ok mb_link state machine unchanged
+ok CAN bus implementation unchanged except include path
+ok generated main modified only in USER CODE regions
+ok CubeIDE source entries and role Debug 1
+ok CubeIDE source entries and role Release 2
+ok current Markdown navigation

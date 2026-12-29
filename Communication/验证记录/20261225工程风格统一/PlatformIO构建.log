@@ -1,0 +1,140 @@
+ok mb link host tests
+ok dual route role1
+ok dual route role2
+ok board runtime role1
+ok board runtime role2
+ok uart1 buffer
+本次构建临时使用 ststm32@20.1.0，工程锁定配置保持不变
+Processing mc02_board1 (platform: ststm32@20.1.0; board: dm_mc02_h723vgt6)
+--------------------------------------------------------------------------------
+Verbose mode can be enabled via `-v, --verbose` option
+CONFIGURATION: https://docs.platformio.org/page/boards/ststm32/dm_mc02_h723vgt6.html
+PLATFORM: ST STM32 (20.1.0) > Damiao DM-MC02 (STM32H723VGT6)
+HARDWARE: STM32H723VGT6 480MHz, 320KB RAM, 1MB Flash
+DEBUG: Current (cmsis-dap) External (cmsis-dap, stlink)
+PACKAGES: 
+ - toolchain-gccarmnoneeabi @ 1.70201.0 (7.2.1)
+LDF: Library Dependency Finder -> https://bit.ly/configure-pio-ldf
+LDF Modes: Finder ~ chain, Compatibility ~ soft
+Found 0 compatible libraries
+Scanning dependencies...
+No dependencies
+Building in debug mode
+Compiling .pio/build/mc02_board1/src/Applacation/Board/HeavyBoard.o
+Compiling .pio/build/mc02_board1/src/Applacation/Board/LowerBoard.o
+Compiling .pio/build/mc02_board1/src/Applacation/Board/UpperBoard.o
+Compiling .pio/build/mc02_board1/src/Core/Src/dma.o
+Compiling .pio/build/mc02_board1/src/Core/Src/fdcan.o
+Compiling .pio/build/mc02_board1/src/Core/Src/gpio.o
+Compiling .pio/build/mc02_board1/src/Core/Src/main.o
+Compiling .pio/build/mc02_board1/src/Core/Src/stm32h7xx_hal_msp.o
+Compiling .pio/build/mc02_board1/src/Core/Src/stm32h7xx_it.o
+Compiling .pio/build/mc02_board1/src/Core/Src/syscalls.o
+Compiling .pio/build/mc02_board1/src/Core/Src/sysmem.o
+Compiling .pio/build/mc02_board1/src/Core/Src/system_stm32h7xx.o
+Compiling .pio/build/mc02_board1/src/Core/Src/usart.o
+Compiling .pio/build/mc02_board1/src/Core/Startup/startup_stm32h723vgtx.o
+Compiling .pio/build/mc02_board1/src/Drivers/STM32H7xx_HAL_Driver/Src/stm32h7xx_hal.o
+Compiling .pio/build/mc02_board1/src/Drivers/STM32H7xx_HAL_Driver/Src/stm32h7xx_hal_cortex.o
+Compiling .pio/build/mc02_board1/src/Drivers/STM32H7xx_HAL_Driver/Src/stm32h7xx_hal_dma.o
+Compiling .pio/build/mc02_board1/src/Drivers/STM32H7xx_HAL_Driver/Src/stm32h7xx_hal_dma_ex.o
+Compiling .pio/build/mc02_board1/src/Drivers/STM32H7xx_HAL_Driver/Src/stm32h7xx_hal_exti.o
+Compiling .pio/build/mc02_board1/src/Drivers/STM32H7xx_HAL_Driver/Src/stm32h7xx_hal_fdcan.o
+Compiling .pio/build/mc02_board1/src/Drivers/STM32H7xx_HAL_Driver/Src/stm32h7xx_hal_flash.o
+Compiling .pio/build/mc02_board1/src/Drivers/STM32H7xx_HAL_Driver/Src/stm32h7xx_hal_flash_ex.o
+Compiling .pio/build/mc02_board1/src/Drivers/STM32H7xx_HAL_Driver/Src/stm32h7xx_hal_gpio.o
+Compiling .pio/build/mc02_board1/src/Drivers/STM32H7xx_HAL_Driver/Src/stm32h7xx_hal_hsem.o
+Compiling .pio/build/mc02_board1/src/Drivers/STM32H7xx_HAL_Driver/Src/stm32h7xx_hal_i2c.o
+Compiling .pio/build/mc02_board1/src/Drivers/STM32H7xx_HAL_Driver/Src/stm32h7xx_hal_i2c_ex.o
+Compiling .pio/build/mc02_board1/src/Drivers/STM32H7xx_HAL_Driver/Src/stm32h7xx_hal_mdma.o
+Compiling .pio/build/mc02_board1/src/Drivers/STM32H7xx_HAL_Driver/Src/stm32h7xx_hal_pwr.o
+Compiling .pio/build/mc02_board1/src/Drivers/STM32H7xx_HAL_Driver/Src/stm32h7xx_hal_pwr_ex.o
+Compiling .pio/build/mc02_board1/src/Drivers/STM32H7xx_HAL_Driver/Src/stm32h7xx_hal_rcc.o
+Compiling .pio/build/mc02_board1/src/Drivers/STM32H7xx_HAL_Driver/Src/stm32h7xx_hal_rcc_ex.o
+Compiling .pio/build/mc02_board1/src/Drivers/STM32H7xx_HAL_Driver/Src/stm32h7xx_hal_tim.o
+Compiling .pio/build/mc02_board1/src/Drivers/STM32H7xx_HAL_Driver/Src/stm32h7xx_hal_tim_ex.o
+Compiling .pio/build/mc02_board1/src/Drivers/STM32H7xx_HAL_Driver/Src/stm32h7xx_hal_uart.o
+Compiling .pio/build/mc02_board1/src/Drivers/STM32H7xx_HAL_Driver/Src/stm32h7xx_hal_uart_ex.o
+Compiling .pio/build/mc02_board1/src/Extern/Common/Mc02CanBus.o
+Compiling .pio/build/mc02_board1/src/Extern/Common/Mc02CanProtocol.o
+Compiling .pio/build/mc02_board1/src/Extern/Common/Uart1_Buffer.o
+Compiling .pio/build/mc02_board1/src/Letter/Board_Diagnostics.o
+Compiling .pio/build/mc02_board1/src/TWO_Borad_Connect/Two_Board.o
+Compiling .pio/build/mc02_board1/src/TWO_Borad_Connect/Two_Board_Service.o
+Linking .pio/build/mc02_board1/firmware.elf
+Checking size .pio/build/mc02_board1/firmware.elf
+Advanced Memory Usage is available via "PlatformIO Home > Project Inspect"
+RAM:   [          ]   3.3% (used 10812 bytes from 327680 bytes)
+Flash: [          ]   3.8% (used 39616 bytes from 1048576 bytes)
+Building .pio/build/mc02_board1/firmware.bin
+========================= [SUCCESS] Took 1.00 seconds =========================
+
+Processing mc02_board2 (platform: ststm32@20.1.0; board: dm_mc02_h723vgt6)
+--------------------------------------------------------------------------------
+Verbose mode can be enabled via `-v, --verbose` option
+CONFIGURATION: https://docs.platformio.org/page/boards/ststm32/dm_mc02_h723vgt6.html
+PLATFORM: ST STM32 (20.1.0) > Damiao DM-MC02 (STM32H723VGT6)
+HARDWARE: STM32H723VGT6 480MHz, 320KB RAM, 1MB Flash
+DEBUG: Current (cmsis-dap) External (cmsis-dap, stlink)
+PACKAGES: 
+ - toolchain-gccarmnoneeabi @ 1.70201.0 (7.2.1)
+LDF: Library Dependency Finder -> https://bit.ly/configure-pio-ldf
+LDF Modes: Finder ~ chain, Compatibility ~ soft
+Found 0 compatible libraries
+Scanning dependencies...
+No dependencies
+Building in debug mode
+Compiling .pio/build/mc02_board2/src/Applacation/Board/HeavyBoard.o
+Compiling .pio/build/mc02_board2/src/Applacation/Board/LowerBoard.o
+Compiling .pio/build/mc02_board2/src/Applacation/Board/UpperBoard.o
+Compiling .pio/build/mc02_board2/src/Core/Src/dma.o
+Compiling .pio/build/mc02_board2/src/Core/Src/fdcan.o
+Compiling .pio/build/mc02_board2/src/Core/Src/gpio.o
+Compiling .pio/build/mc02_board2/src/Core/Src/main.o
+Compiling .pio/build/mc02_board2/src/Core/Src/stm32h7xx_hal_msp.o
+Compiling .pio/build/mc02_board2/src/Core/Src/stm32h7xx_it.o
+Compiling .pio/build/mc02_board2/src/Core/Src/syscalls.o
+Compiling .pio/build/mc02_board2/src/Core/Src/sysmem.o
+Compiling .pio/build/mc02_board2/src/Core/Src/system_stm32h7xx.o
+Compiling .pio/build/mc02_board2/src/Core/Src/usart.o
+Compiling .pio/build/mc02_board2/src/Core/Startup/startup_stm32h723vgtx.o
+Compiling .pio/build/mc02_board2/src/Drivers/STM32H7xx_HAL_Driver/Src/stm32h7xx_hal.o
+Compiling .pio/build/mc02_board2/src/Drivers/STM32H7xx_HAL_Driver/Src/stm32h7xx_hal_cortex.o
+Compiling .pio/build/mc02_board2/src/Drivers/STM32H7xx_HAL_Driver/Src/stm32h7xx_hal_dma.o
+Compiling .pio/build/mc02_board2/src/Drivers/STM32H7xx_HAL_Driver/Src/stm32h7xx_hal_dma_ex.o
+Compiling .pio/build/mc02_board2/src/Drivers/STM32H7xx_HAL_Driver/Src/stm32h7xx_hal_exti.o
+Compiling .pio/build/mc02_board2/src/Drivers/STM32H7xx_HAL_Driver/Src/stm32h7xx_hal_fdcan.o
+Compiling .pio/build/mc02_board2/src/Drivers/STM32H7xx_HAL_Driver/Src/stm32h7xx_hal_flash.o
+Compiling .pio/build/mc02_board2/src/Drivers/STM32H7xx_HAL_Driver/Src/stm32h7xx_hal_flash_ex.o
+Compiling .pio/build/mc02_board2/src/Drivers/STM32H7xx_HAL_Driver/Src/stm32h7xx_hal_gpio.o
+Compiling .pio/build/mc02_board2/src/Drivers/STM32H7xx_HAL_Driver/Src/stm32h7xx_hal_hsem.o
+Compiling .pio/build/mc02_board2/src/Drivers/STM32H7xx_HAL_Driver/Src/stm32h7xx_hal_i2c.o
+Compiling .pio/build/mc02_board2/src/Drivers/STM32H7xx_HAL_Driver/Src/stm32h7xx_hal_i2c_ex.o
+Compiling .pio/build/mc02_board2/src/Drivers/STM32H7xx_HAL_Driver/Src/stm32h7xx_hal_mdma.o
+Compiling .pio/build/mc02_board2/src/Drivers/STM32H7xx_HAL_Driver/Src/stm32h7xx_hal_pwr.o
+Compiling .pio/build/mc02_board2/src/Drivers/STM32H7xx_HAL_Driver/Src/stm32h7xx_hal_pwr_ex.o
+Compiling .pio/build/mc02_board2/src/Drivers/STM32H7xx_HAL_Driver/Src/stm32h7xx_hal_rcc.o
+Compiling .pio/build/mc02_board2/src/Drivers/STM32H7xx_HAL_Driver/Src/stm32h7xx_hal_rcc_ex.o
+Compiling .pio/build/mc02_board2/src/Drivers/STM32H7xx_HAL_Driver/Src/stm32h7xx_hal_tim.o
+Compiling .pio/build/mc02_board2/src/Drivers/STM32H7xx_HAL_Driver/Src/stm32h7xx_hal_tim_ex.o
+Compiling .pio/build/mc02_board2/src/Drivers/STM32H7xx_HAL_Driver/Src/stm32h7xx_hal_uart.o
+Compiling .pio/build/mc02_board2/src/Drivers/STM32H7xx_HAL_Driver/Src/stm32h7xx_hal_uart_ex.o
+Compiling .pio/build/mc02_board2/src/Extern/Common/Mc02CanBus.o
+Compiling .pio/build/mc02_board2/src/Extern/Common/Mc02CanProtocol.o
+Compiling .pio/build/mc02_board2/src/Extern/Common/Uart1_Buffer.o
+Compiling .pio/build/mc02_board2/src/Letter/Board_Diagnostics.o
+Compiling .pio/build/mc02_board2/src/TWO_Borad_Connect/Two_Board.o
+Compiling .pio/build/mc02_board2/src/TWO_Borad_Connect/Two_Board_Service.o
+Linking .pio/build/mc02_board2/firmware.elf
+Checking size .pio/build/mc02_board2/firmware.elf
+Advanced Memory Usage is available via "PlatformIO Home > Project Inspect"
+RAM:   [          ]   3.3% (used 10812 bytes from 327680 bytes)
+Flash: [          ]   3.8% (used 39376 bytes from 1048576 bytes)
+Building .pio/build/mc02_board2/firmware.bin
+========================= [SUCCESS] Took 1.04 seconds =========================
+
+Environment    Status    Duration
+-------------  --------  ------------
+mc02_board1    SUCCESS   00:00:01.002
+mc02_board2    SUCCESS   00:00:01.043
+========================= 2 succeeded in 00:00:02.045 =========================

@@ -1,96 +1,105 @@
-# RoboMaster 2027 重装底盘 · 八电机控制与上阶仿真
+# RM2027_Heavy
 
-一块 STM32F407 C 板通过 CAN1 控制四个麦克纳姆轮、两条前履带和两条后腿。平地移动主要靠四轮，上阶时还要协调履带牵引和后腿支撑。工程提供 [DAP 键鼠版](YZ_Chassis/README.md#dap-键鼠操作)和 ET08 遥控器版。
+RoboMaster 2027 重装机器人双 DM-MC02 工程。板1负责底盘，板2负责 Pitch 与上装，三路经典 CAN 使用 1 Mbit/s，两板 CAN3 直连。FreeRTOS 的 `defaultTask` 已接管板级轮询，USART1 使用中断发送诊断。正式双板固件保持电机运动与加热 PWM 关闭。板1独立持续驱动专项已实车起步。
 
-- **八轴如何协同。** [四连杆几何](YZ_Chassis/yz_geometry.c)描述后腿机构，[串级控制](YZ_Chassis/yz_cascade.c)逐轴处理编码器角度、位置偏差与速度目标。可用[精度对照工具](review/precision.md)比较八台电机的目标与反馈。
-- **怎样复核上阶。** [离线仿真](YZ_Chassis/sim/)覆盖 100、150、200 mm 三档台阶。实车已完成八电机静态联检和四轮低速短测，**新版串级控制与带载上阶仍待实车验收**。
+**[双 MC02 参数配置手册](整车参数配置手册.md)**　[时钟与时基](整车参数配置手册.md#base) · [CAN](整车参数配置手册.md#can) · [串口与 DMA](整车参数配置手册.md#uart) · [IMU 与加热](整车参数配置手册.md#imu) · [FreeRTOS](整车参数配置手册.md#rtos) · [NVIC](整车参数配置手册.md#nvic)
 
-[接线与构建](YZ_Chassis/README.md) · [FreeRTOS 调度](YZ_Chassis/RTOS.md) · [上阶复核](review/README.md) · [标定表](YZ_Chassis/board/yz_calibration.h)
+**快速入口**　[整车入口 Faimly.c](Applcation/Faimly.c) · [整车总览](V1整车工程结构、数据流与维护指南.md) · [应用层](应用层说明.md) · [逻辑层](逻辑层说明.md) · [自封装基础层](自封装基础层说明.md) · [系统基础层](系统基础层说明.md) · [IMU 采集](BaseLibrary/Imu.md) · [恒温控制](BaseLibrary/Temperature_Hold.md) · [通用 PID 组件](BaseLibrary/Pid.md) · [当前状态与下一步](当前工程进度情况.md#handoff) · [工程问题记录](工程问题记录.md) · [双板通信模块](Connection/双MC02板间通信结构、接口与实现说明.md) · [CubeIDE 维护](STM32CubeIDE自动生成目录与维护说明.md) · [构建与烧录](Flashing_Methods/双MC02构建与烧录说明.md)
 
-## 当前状态
+## 工程结构
 
-**[重装 200 mm 试验包](YZ_Chassis/tools/step200/README.md)** 已分开单轴方向、双腿空载、承重回落和整车试阶。实车上阶只接受 200 mm，键鼠和遥控各有独立固件。已实测两侧履带分别正反转、后腿分别短距上收及 SA 撤销键鼠许可。下伸、双腿同步、带动力急停和上阶尚未验收。可在仓库根目录运行 `python3 -B YZ_Chassis/tools/step200/build_kit.py build/step200-kit` 离线编译并检查锁定包。
+整车结构按应用层、逻辑层、自封装基础层和系统基础层划分。各层职责、数据流和接口入口见 [V1 整车总览](V1整车工程结构、数据流与维护指南.md)，README 只保留导航，不复制分层接口表。
 
-**R5 四轮遥控版** 已接入 [FreeRTOS 调度与调参指南](YZ_Chassis/RTOS.md)。用 `pio run -e cboard_yz_rtos` 编译。R5 保留 R4 的串级控制、IMU 和三档速度，尚未上板。
-
-四轮速度 PI 已在架空和落地[低速短测](YZ_Chassis/tools/wheel_trial/README.md)中核对前进、后退、左转、右转。新版为八台电机分别计算角度纠偏与速度目标，已离线验证平地移动、慢动、绕桩和 100、150、200 mm 三档上阶。新版串级和带载上阶尚未实车验证。
-
-**平地独立驾驶** 使用 [`cboard_yz_standalone`](YZ_Chassis/README.md#四轮独立驾驶)。从板载 Flash 启动，ET08 直接控制四个麦轮，逐轮执行角度 P 外环与速度 PI 内环。此版仅限流，不估算功率，禁用履带、后腿和上阶。
-
-**R4 航向控制** 使用 [`cboard_yz_imu`](YZ_Chassis/IMU.md)。在 ET08 四轮版前增加 BMI088 航向保持和角速度反馈。已完成离线核验，待烧录和实车验证。
-
-**默认静默监听。** 整车标定版的四轮、上阶和达妙共用反馈号三项核验开关均为 0。导轮承重和后轮登顶需要操作手分别确认。打滑时，电机反馈无法独立证明车轮已越过台沿。关停或故障失能会解除电机主动支撑。
-
-## 离线验证
-
-键鼠窗口默认连接本机仿真。窗口获得焦点后按 T 解锁，等到“平地行驶”再按住空格配合 WASD、Q/E 或鼠标右键横移。Esc 关停。键鼠上阶固定为 200 mm，关停时按 5 选档，按 T 解锁，再按住空格推进。导轮承重和后轮登顶各需停稳确认一次。
-
-```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --target yz_keys -j 2
-python3 -B YZ_Chassis/tools/keyboard.py
+```text
+RM2027_Heavy/
+├── Core/                         CubeIDE 生成的外设、启动和 main
+├── Drivers/                      STM32H7 HAL 与 CMSIS
+├── Middlewares/                  FreeRTOS 内核和 CMSIS_V2 接口
+├── 整车参数配置手册.md            引脚、硬件与软件参数及配置流程
+├── Data_Transmit/                FDCAN 与串口收发、设备帧路由和编解码
+├── RC_Control_Computation/       板1遥控解码、状态与超时保护
+├── Wheel_kinematics/             重装四麦轮正逆解与转子 rpm 换算
+├── Applcation/Faimly.c           正式双板整车入口
+├── Extern/classic/               底盘接口、速度逻辑和调参头文件
+├── Extern/Gimbal/                云台模块目录
+├── Extern/Shoot/                 发射模块目录
+├── BoardSupport/IMU/             板载 BMI088 的 SPI 适配与 TIM3 服务
+├── Connection/                  双板入口、协议、CAN3 服务、配置与诊断
+├── Flashing_Methods/             构建产物、板角色与烧录边界说明
+├── Communication/             原始交接材料
+├── BaseLibrary/                  通用 PID 与 IMU 算法和接口
+├── Test/Chassis_Speed/           板1底盘持续驱动固件及 Python/ 实车面板
+├── Test/Readonly/Chassis_Readonly/        板1四麦轮只读固件
+├── Test/Readonly/Imu_Readonly/            板1 IMU 只读固件
+├── Test/Remote_Control/          独立的浏览器键鼠输入检查页面
+├── HOST_BACK_TEST/               九个模块的主机回归用例、测试桩与报告工具
+├── trash_can/                    已确认完成的专项测试归档，当前为空
+├── boards/                       PlatformIO MC02 板卡定义
+├── scripts/Python/               构建与检查脚本
+├── RM2027_Heavy.ioc              外设、时基与 FreeRTOS 配置
+└── platformio.ini               板1、板2同源构建环境
 ```
 
-在仓库根目录执行。需要 CMake 3.16 及以上、C11 编译器和 Python 3。以下命令不会连接硬件。
+仅建立已有实现需要的模块。电机驱动、底盘、龙门架、腿部和发射控制将在对应阶段接入。
 
-```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j 2
-ctest --test-dir build --output-on-failure
-./build/yz_sim drive
-./build/yz_accuracy
-./build/yz_sim --cascade step 200 build/axes.csv
-python3 -B review/precision_view.py build/axes.csv build/axes.html
-```
+## 模块导航
 
-打开 `build/axes.html` 查看八台电机的速度与角度误差。下列命令保留原控制器的整车回放，CSV 格式与串级逐轴曲线不同。
-
-```sh
-./build/yz_sim drive build/drive.csv
-./build/yz_sim slalom build/slalom.csv
-for height in 100 150 200
-do
-    ./build/yz_sim step "$height" "build/$height.csv"
-done
-python3 -B YZ_Chassis/tools/replay.py build build/replay.html
-```
-
-用浏览器打开 `build/replay.html`。可选的三轮上下台试算需要在 Python 环境中安装 MuJoCo，详见[运行与验证](YZ_Chassis/README.md#运行与验证)。
-
-## C 板构建
-
-安装 PlatformIO Core 后，在仓库根目录编译。默认构建静默监听版。
-
-```sh
-pio run -e cboard_yz_standalone -j 2
-```
-
-| 目标 | 功能 |
+| 修改内容 | 源码和说明 |
 | --- | --- |
-| `cboard_yz_chassis` | CAN 静默监听，USART1 输出诊断信息 |
-| `cboard_yz_standalone` | R3，CAN1 四轮独立驾驶 |
-| `cboard_yz_rtos` | R5，FreeRTOS 调度的 ET08 四轮串级与 IMU 航向控制 |
-| `cboard_yz_imu` | R4，四轮串级加底盘 IMU 航向和角速度闭环 |
-| `cboard_yz_keyboard` | DAP 键鼠四轮低速驾驶，ET08 的 SA 负责关停和联锁 |
-| `cboard_yz_manual` | [FreeRTOS 手动键鼠](YZ_Chassis/MANUAL.md)，四轮与履带分档，后腿只读观测 |
-| `cboard_yz_pair_free` | DAP 双腿空载同步试验，仅允许后腿输出，未标定锁定 |
-| `cboard_yz_pair_load` | DAP 双腿承重与回落试验，未标定锁定 |
-| `cboard_yz_keyboard_full` | DAP 键鼠 200 mm 整车试验版，带 ET08 SA 联锁，当前标定下保持静默 |
-| `cboard_yz_drive` | 整车标定版，含上阶状态机与输出保护，当前标定下保持静默 |
+| FreeRTOS 板级任务 | [freertos.c](Core/Src/freertos.c) · [调试变量与故障码](整车参数配置手册.md#runtime) · [任务主机回归](HOST_BACK_TEST/RTOS/FreeRTOS板级任务与异常处理主机回归说明.md) |
+| 初始化与板角色 | [Faimly.c](Applcation/Faimly.c)、[Board_Config.h](Connection/Board_Config.h)、[接口说明](Connection/双MC02板间通信结构、接口与实现说明.md#统一初始化与调度) |
+| 板1遥控输入 | [ET08 解码与串口字段](RC_Control_Computation/遥控器接收与解码结构、接口与实现说明.md) · [UART5 接收驱动](Data_Transmit/Uart5_Receive.c) · [遥控主机回归](HOST_BACK_TEST/Remote_Control/遥控接收与失控保护主机回归说明.md) |
+| CAN 与串口收发 | [Mc02CanBus.c](Data_Transmit/Mc02CanBus.c)、[通信接口](Data_Transmit/三路CAN收发、USART1发送与UART5接收结构、接口与实现说明.md) |
+| 四麦轮解算 | [重装四麦轮运动解算说明](Wheel_kinematics/重装四麦轮运动解算结构、接口与实现说明.md) |
+| 电机帧路由与编解码 | [Mc02CanProtocol.c](Data_Transmit/Mc02CanProtocol.c) |
+| CAN3 会话与许可 | [Two_Board.c](Connection/Two_Board.c)、[协议说明](Connection/双MC02板间通信结构、接口与实现说明.md#接收超时与状态读取) |
+| CAN3 板级任务服务 | [Two_Board_Service.c](Connection/Two_Board_Service.c) |
+| 串口诊断字段 | [Board_Diagnostics.c](Connection/Board_Diagnostics.c)、[字段说明](Connection/双MC02板间通信结构、接口与实现说明.md#串口诊断实现) |
+| 板1四麦轮台架联检 | [只读反馈、串口字段与轮向验收](Test/Readonly/Chassis_Readonly/板1四麦轮只读联检结构、接口与实现说明.md)，环境 `mc02_chassis_readonly` |
+| 板1四轮速度环 | [电脑持续驱动与实车验收流程](Test/Chassis_Speed/板1四麦轮速度闭环与电脑持续驱动说明.md)，环境 `mc02_chassis_speed`，仅此专项开启 USART1 接收 |
+| 板1正式 IMU | [身份、温度、恒温计算与串口判读](BoardSupport/IMU/板1BMI088测温与恒温控制结构、接口与实现说明.md)，默认只计算，实际加热开关在 [Board_Config.h](Connection/Board_Config.h) |
+| 板1 IMU 温度联检 | [BMI088 身份与温度只读联检](Test/Readonly/Imu_Readonly/板1BMI088身份与温度只读联检.md)，环境 `mc02_imu_readonly`，加热保持关闭 |
+| 板1 IMU 恒温仿真 | [温控算法与保护测试](HOST_BACK_TEST/Imu_Heater/板1IMU恒温控制与保护仿真.md)，仅在电脑上运行 |
+| CAN 收发与恢复 | [三路 CAN 主机回归与回放说明](HOST_BACK_TEST/Can_Bus/三路CAN收发与板间链路主机回归说明.md)，覆盖板1和板2 |
+| 回归测试 | `python3 HOST_BACK_TEST/Python/host_regression.py` 查看执行过程，[专项测试指南](HOST_BACK_TEST/模块测试编译与接手说明.md) · [刷新网站回归图表](HOST_BACK_TEST/模块测试编译与接手说明.md#刷新网站回归图表) |
 
-## 代码入口
+## 板卡与总线
 
-| 模块 | 文件 |
-| --- | --- |
-| R5 启动与调度 | [F407 入口](YZ_Chassis/board/rtos/yz_f407.c)、[三个任务](YZ_Chassis/rtos/yz_runtime.c)、[控制周期](YZ_Chassis/app/yz_control.c) |
-| 其余目标主循环 | [yz_main.c](YZ_Chassis/board/yz_main.c) |
-| 遥控和上阶控制 | [yz_radio.c](YZ_Chassis/motion/yz_radio.c)、[yz_motion.c](YZ_Chassis/motion/yz_motion.c) |
-| 麦轮控制与四连杆几何 | [yz_chassis.c](YZ_Chassis/yz_chassis.c)、[yz_geometry.c](YZ_Chassis/yz_geometry.c) |
-| 编码器展开、角度跟踪及逐轴对照 | [yz_cascade.c](YZ_Chassis/yz_cascade.c)、[accuracy.c](review/accuracy.c) |
-| 仿真和异常回归 | [sim](YZ_Chassis/sim)、[tests](YZ_Chassis/tests) |
+| 板卡 | CAN1 | CAN2 | CAN3 |
+| --- | --- | --- | --- |
+| 板1，底盘 | 四麦轮 M3508，ID1–4 | 达妙履带与后腿，ID1–4，拨盘 ID5 预留 | 接板2 CAN3 |
+| 板2，上装 | 双摩擦轮，左 ID1、右 ID2 | 三龙门架、Pitch、自锁 | 接板1 CAN3 |
 
-## 来源与许可
+板2设备口仍须实接核对，Pitch 型号和协议模式尚未实测确认。配置与历史试验背景见 [原始交接](Communication/重装交接1225.md)。
 
-R5 采用 [FreeRTOS Kernel V10.3.1](third_party/freertos_kernel/README.md)，保留 [MIT 许可](third_party/freertos_kernel/LICENSE)。
+## 构建
 
-C 板基础工程和复用模块来自 [CZY-06/RM2027](https://github.com/CZY-06/RM2027/tree/c070af2538c8294bad0ffea61423631253e7f5c7/RM2027_CBorad)。本仓库只保留重装底盘及其构建依赖，另设独立的 PlatformIO 配置和离线验证入口。原工程的许可见 [LICENSE](LICENSE)。[CMSIS](Drivers/CMSIS/LICENSE.txt)、[STM32F4 设备文件](Drivers/CMSIS/Device/ST/STM32F4xx/LICENSE.txt) 和 [STM32F4 HAL](Drivers/STM32F4xx_HAL_Driver/LICENSE.txt) 保留各自许可。
+在本目录执行，命令均不烧录。
+
+```bash
+bash HOST_BACK_TEST/Dual_Board/Python/run_host_tests.sh
+pio run -e mc02_board1 -e mc02_board2
+bash scripts/Python/build_cubeide.sh
+```
+
+| 构建工具 | 板1底盘 | 板2上装 |
+| --- | --- | --- |
+| PlatformIO | `mc02_board1` | `mc02_board2` |
+| CubeIDE 1.19.0 | `Debug` | `Release` |
+
+沿用现有板角色映射。选择 CubeIDE 配置时同时确认板角色，Debug 与 Release 在本项目中分别对应不同板卡。
+
+日常构建由 PlatformIO 解析 `platformio/ststm32`。本机默认选用 ST STM32 20.1.0 和 ARM GCC 7.2.1。运行下面的命令会先执行主机回归，再构建板1、板2、四轮只读、四轮速度和 IMU 只读专项。
+
+```bash
+bash scripts/Python/check.sh
+```
+
+## 当前边界
+
+- 2026-12-27 完成 FreeRTOS 接入。主机回归和六份固件构建通过，RTOS 版本尚未上板。先检查任务计数、栈和堆余量，再测双板握手及串口输出。
+- 板1独立专项 `mc02_chassis_speed` 当前源码为 `SPEED5`。速度目标 0.850 m/s（约 2078 转子 rpm），起步斜坡 0.50 m/s²，前馈 450 raw、起步助力 350 raw，每轮电流上限 7500 raw（约 9.16 A），专项超速门槛 2150 rpm。参数边界与调节流程见[底盘速度与起步参数调整指南](Test/Chassis_Speed/底盘速度与起步参数调整指南.md)。W/S 前后、A/D 平移、Q/E 原地旋转支持组合输入，斜向可继续叠加旋转。共享同向轴的目标直接切换，反向或完全换轴先停车，再自动解锁恢复仍按住的目标。板端保留最近四份序号，各自在 60 ms 内单次消费，用于覆盖 UART 异步传输延迟。方向键在双向通信与板端就绪后自动解锁。固定虚拟功率逻辑已移除。SPEED5 尚待本次烧录和实车复测，实际功率和位移未测，见[板1速度持续驱动说明](Test/Chassis_Speed/板1四麦轮速度闭环与电脑持续驱动说明.md)。
+- 板1正式固件已接入 ET08 + RF206S 的 UART5 接收和标准 SBUS 解码。当前 PD2、100000、8E2、Circular DMA。USART1 每 500 ms 打印 `RC`，满 200 ms 无好帧即离线。实际极性、通道与失控行为待实测。
+- CAN1、CAN2 帧过滤与入队保留，逐轴只读采集和显示尚未完成。
+- 正式固件仅交换 CAN3 心跳。板2准备位保持零，板1不发动作许可申请。
+- 单 DAP 升级尚未实现。此前四轮静态反馈的实板日志来自接入 RTOS 前的只读专项。

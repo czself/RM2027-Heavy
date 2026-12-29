@@ -1,0 +1,4 @@
+.pio/build/mc02_board1/firmware.elf	role=Lower	main=1	SHA256=51215033260af8b6dc765a9cc41364bcec3be8ba1c278f82acc10c487d373427
+.pio/build/mc02_board2/firmware.elf	role=Upper	main=1	SHA256=bd1c195aa4448de8e812ac77b9aaa93df200e3fc26dd810869f4881eff8a4c46
+Debug/RM2027_Heavy.elf	role=Lower	main=1	SHA256=8861566044c1fdc8a02be07b61c162954221b263bc3e65bd72c6fc4458ccff10
+Release/RM2027_Heavy.elf	role=Upper	main=1	SHA256=0a732c2ade5e1a2fc22a66feff63c3368de138779937da2431b548c6faada79c
