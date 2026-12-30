@@ -2,6 +2,7 @@
 #include "HostTrace.h"
 #include "Mc02CanBus.h"
 #include "HeavyWheel.h"
+#include "classic/LegAssistCore.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -141,6 +142,103 @@ static void TestSequenceDiagnostics(void)
   Uart1Buffer_Init();
 }
 
+/** @brief 验证独立腿部请求保留现有底盘运动，收腿请求不改变方向状态。 */
+static void TestShiftLegAssist(void)
+{
+  HOST_STEP("下箭头抬腿与上箭头收腿保持麦轮方向状态");
+  SpeedTest s = {.state='F', .reason="none"};
+  SendCommand(&s, 2000000U, false, 'U', 10U);
+  HOST_ASSERT(s.legHold && s.state == 'F');
+  SendCommand(&s, 2020000U, false, 'F', 11U);
+  HOST_ASSERT(!s.legHold && s.state == 'F');
+
+  float leftTrack, rightTrack;
+  SpeedTest straight = {.state='F', .forwardSign=1, .rampMps=TARGET_MPS};
+  TrackTargets(&straight, &leftTrack, &rightTrack);
+  HOST_ASSERT(fabsf(leftTrack - 1.5f) < 1e-5f && fabsf(rightTrack - 1.5f) < 1e-5f);
+  straight.state = 'B'; straight.forwardSign = -1;
+  TrackTargets(&straight, &leftTrack, &rightTrack);
+  HOST_ASSERT(fabsf(leftTrack + 1.5f) < 1e-5f && fabsf(rightTrack + 1.5f) < 1e-5f);
+  straight.state = 'Q'; straight.forwardSign = 0; straight.yawSign = 1;
+  TrackTargets(&straight, &leftTrack, &rightTrack);
+  HOST_ASSERT(fabsf(leftTrack + 0.75f) < 1e-5f && fabsf(rightTrack - 0.75f) < 1e-5f);
+  straight.state = 'E'; straight.yawSign = -1;
+  TrackTargets(&straight, &leftTrack, &rightTrack);
+  HOST_ASSERT(fabsf(leftTrack - 0.75f) < 1e-5f && fabsf(rightTrack + 0.75f) < 1e-5f);
+  straight.state = 'J'; straight.leftSign = 1; straight.yawSign = 0;
+  TrackTargets(&straight, &leftTrack, &rightTrack);
+  HOST_ASSERT(leftTrack == 0.0f && rightTrack == 0.0f);
+  straight.state = 'K'; straight.leftSign = -1;
+  TrackTargets(&straight, &leftTrack, &rightTrack);
+  HOST_ASSERT(leftTrack == 0.0f && rightTrack == 0.0f);
+
+  SpeedTest diagonal = {.state='M', .forwardSign=1, .leftSign=1, .rampMps=TARGET_MPS};
+  TrackTargets(&diagonal, &leftTrack, &rightTrack);
+  HOST_ASSERT(fabsf(leftTrack - 0.75f) < 1e-5f && fabsf(rightTrack - 1.5f) < 1e-5f);
+  diagonal.state = 'N'; diagonal.leftSign = -1;
+  TrackTargets(&diagonal, &leftTrack, &rightTrack);
+  HOST_ASSERT(fabsf(leftTrack - 1.5f) < 1e-5f && fabsf(rightTrack - 0.75f) < 1e-5f);
+  diagonal.state = 'O'; diagonal.forwardSign = -1; diagonal.leftSign = 1;
+  TrackTargets(&diagonal, &leftTrack, &rightTrack);
+  HOST_ASSERT(fabsf(leftTrack + 1.5f) < 1e-5f && fabsf(rightTrack + 0.75f) < 1e-5f);
+  diagonal.state = 'T'; diagonal.leftSign = -1;
+  TrackTargets(&diagonal, &leftTrack, &rightTrack);
+  HOST_ASSERT(fabsf(leftTrack + 0.75f) < 1e-5f && fabsf(rightTrack + 1.5f) < 1e-5f);
+  diagonal.state = 'J'; diagonal.forwardSign = 0; diagonal.leftSign = 1;
+  TrackTargets(&diagonal, &leftTrack, &rightTrack);
+  HOST_ASSERT(leftTrack == 0.0f && rightTrack == 0.0f);
+  diagonal.state = 'Q'; diagonal.leftSign = 0; diagonal.yawSign = 1;
+  TrackTargets(&diagonal, &leftTrack, &rightTrack);
+  HOST_ASSERT(fabsf(leftTrack + 0.75f) < 1e-5f && fabsf(rightTrack - 0.75f) < 1e-5f);
+  SpeedTest combined = {.state='F', .reason="none"};
+  SendCommand(&combined, 2040000U, false, (char)(0x80U | (uint8_t)'M'), 12U);
+  HOST_ASSERT(combined.legHold && combined.state == 'M');
+  SendCommand(&combined, 2060000U, false, (char)(0x80U | (uint8_t)'R'), 13U);
+  HOST_ASSERT(combined.legHold && combined.state == 'D');
+  SpeedTest legOnly = {.state='L', .reason="boot"};
+  SendCommand(&legOnly, 2080000U, false, (char)(0x80U | (uint8_t)'P'), 14U);
+  HOST_ASSERT(legOnly.legHold && legOnly.state == 'L');
+  SendCommand(&legOnly, 2100000U, false, 'P', 15U);
+  HOST_ASSERT(!legOnly.legHold && legOnly.state == 'L');
+
+  LpCore legs;
+  lp_init(&legs);
+  HOST_ASSERT(LP_TORQUE_LIMIT_DEFAULT_NM == 25.0f && LP_TORQUE_LIMIT_MAX_NM == 25.0f);
+  HOST_ASSERT(lp_start(&legs, 7U, 25.0f, 2999000U) && legs.torque_limit_nm == 25.0f);
+  legs.state = LP_ST_HOLD;
+  legs.hold_requested = true;
+  legs.x_ref = 0.2f;
+  legs.x_target_rad = 0.6981317f;
+  legs.torque_limit_nm = 25.0f;
+  legs.last_tick_us = 3000000U;
+  for (unsigned side = 0U; side < LP_AXES; ++side)
+  {
+    legs.leg[side].valid = true;
+    legs.leg[side].x_rad = 0.2f;
+    legs.leg[side].status = 1U;
+    legs.leg[side].last_fb_us = 3000000U;
+  }
+  lp_tick(&legs, 3001000U);
+  HOST_ASSERT(legs.state == LP_ST_HOLD);
+  lp_request_stop(&legs, 3002000U);
+  HOST_ASSERT(legs.state == LP_ST_LOWER && legs.lower_target == 0.0f);
+  legs.leg[0].x_rad = 0.08f;
+  legs.leg[1].x_rad = 0.10f;
+  HOST_ASSERT(lp_resume_raise(&legs, 3003000U));
+  HOST_ASSERT(legs.state == LP_ST_EXTEND && fabsf(legs.x_ref - 0.09f) < 1e-5f &&
+              legs.hold_requested && legs.v_ref == 0.0f);
+
+  LpCore alreadyEnabled;
+  lp_init(&alreadyEnabled);
+  HOST_ASSERT(lp_start(&alreadyEnabled, 7U, 25.0f, 4000000U));
+  lp_feedback(&alreadyEnabled, 0U, LP_LEFT_HOME_RAW, 0.0f, 0.0f, 1U, 20U, 20U,
+              4001000U, 4001000U);
+  lp_feedback(&alreadyEnabled, 1U, LP_RIGHT_HOME_RAW, 0.0f, 0.0f, 1U, 20U, 20U,
+              4001000U, 4001000U);
+  lp_tick(&alreadyEnabled, 4002000U);
+  HOST_ASSERT(alreadyEnabled.state == LP_ST_PRELOAD && alreadyEnabled.fault == LP_FAULT_NONE);
+}
+
 /** @brief 核对解锁等待零帧、方向许可、方向反转保护、命令失联和强制停止。 */
 static void TestCommandFlow(void)
 {
@@ -186,8 +284,8 @@ static void TestTranslation(void)
     s.lastStep = 2999000U;
     Calculate(&s, 3000000U);
     int sign = i ? -1 : 1;
-    HOST_ASSERT(lroundf(s.target[0]) == -2078 * sign && lroundf(s.target[1]) == -2078 * sign);
-    HOST_ASSERT(lroundf(s.target[2]) == 2078 * sign && lroundf(s.target[3]) == 2078 * sign);
+    HOST_ASSERT(lroundf(s.target[0]) == -1027 * sign && lroundf(s.target[1]) == -1027 * sign);
+    HOST_ASSERT(lroundf(s.target[2]) == 1027 * sign && lroundf(s.target[3]) == 1027 * sign);
     SpeedTest held = s;
     held.lastCommand = 3990000U;
     held.lastStep = 3999000U;
@@ -204,7 +302,7 @@ static void TestTranslation(void)
     s.lastStep = 3001000U;
     Calculate(&s, 3002000U);
     HOST_ASSERT(s.state == 'D' && s.lateral && s.target[0] == s.target[1]);
-    HOST_ASSERT(s.target[0] * sign < 0 && fabsf(s.target[0]) < 2078.0f);
+    HOST_ASSERT(s.target[0] * sign < 0 && fabsf(s.target[0]) < 1027.0f);
   }
   HOST_STEP("左旋和右旋使用纯偏航逆解，四轮符号相反且松键沿原轴制动");
   for (unsigned i = 0; i < 2U; ++i)
@@ -217,7 +315,7 @@ static void TestTranslation(void)
     Calculate(&s, 3000000U);
     int sign = i ? 1 : -1;
     for (unsigned wheel = 0; wheel < WHEEL_COUNT; ++wheel)
-      HOST_ASSERT(lroundf(s.target[wheel]) == sign * 2078);
+      HOST_ASSERT(lroundf(s.target[wheel]) == sign * 1027);
     SendCommand(&s, 3001000U, false, 'R', 2U);
     s.lastStep = 3001000U;
     Calculate(&s, 3002000U);
@@ -521,15 +619,15 @@ static void TestSpeedLoop(void)
 /** @brief 按真实控制间隔核对双向起步、名义档位和低速计时的两条触发路径。 */
 static void TestWheelControl(void)
 {
-  HOST_STEP("提速档名义约 2078 rpm，实际 250 ms 约 306 rpm，前后符号相反");
+  HOST_STEP("欠压排查档名义约 1027 rpm，实际 250 ms 约 171 rpm，前后符号相反");
   const ChassisVelocity_TypeDef nominal = {.ForwardMps=TARGET_MPS};
   float targets[WHEEL_COUNT];
-  HOST_ASSERT(HeavyWheel_InverseRPM(&nominal, targets) && lroundf(targets[1]) == 2078);
+  HOST_ASSERT(HeavyWheel_InverseRPM(&nominal, targets) && lroundf(targets[1]) == 1027);
   for (int sign = -1; sign <= 1; sign += 2)
   {
     SpeedTest s = {.state=sign > 0 ? 'F' : 'B', .start=1000000U, .lastStep=1249000U};
     Calculate(&s, 1250000U);
-    HOST_ASSERT(lroundf(s.target[0]) == -306 * sign && lroundf(s.target[1]) == 306 * sign);
+    HOST_ASSERT(lroundf(s.target[0]) == -171 * sign && lroundf(s.target[1]) == 171 * sign);
     HOST_ASSERT(s.target[0] == s.target[3] && s.target[1] == s.target[2]);
     HOST_ASSERT(s.current[0] == -75 * sign && s.current[1] == 75 * sign);
     HOST_ASSERT(!s.wheel[0].slowSince);
@@ -552,9 +650,9 @@ static void TestWheelControl(void)
         if (ms == 800) HOST_ASSERT(sign * s.current[1] > 1000);
       }
     }
-    HOST_ASSERT(s.state == (sign > 0 ? 'F' : 'B') && lroundf(s.target[1]) == sign * 2078);
+    HOST_ASSERT(s.state == (sign > 0 ? 'F' : 'B') && lroundf(s.target[1]) == sign * 1027);
   }
-  HOST_STEP("四轮静止时输出仍受 7500 raw 限幅，连续心跳不触发运行时限");
+  HOST_STEP("四轮静止时输出仍受 6000 raw 限幅，连续心跳不触发运行时限");
   SpeedTest s = {.state='F', .start=1000000U, .lastStep=1000000U};
   for (unsigned ms = 1; ms <= 5000; ++ms)
   {
@@ -613,7 +711,7 @@ static void TestWheelFault(void)
   HOST_ASSERT(uartUsed < 256U && uartUsed % 64U != 0U);
   /* 标准输出交给 Python 面板解析，回归断言仍从标准错误流采集。 */
   fputs(uartText, stdout);
-  HOST_STEP("模拟含换行原长 128 字节的报告，补空格后面板仍按同一字段解析");
+  HOST_STEP("构造新的序号和腿/履带诊断报告，避免整倍数串口报文长度");
   for (unsigned i = 0; i < WHEEL_COUNT; ++i)
   {
     s.wheel[i].sample.current_raw = -1234;
@@ -625,7 +723,8 @@ static void TestWheelFault(void)
   s.replies = 10000U;
   Uart1Buffer_Init();
   Report(&s, 1000000000U, false);
-  HOST_ASSERT(uartUsed == 129U && !strcmp(uartText + 126, " \r\n"));
+  HOST_ASSERT(uartUsed < 256U && uartUsed % 64U != 0U && uartUsed >= 2U &&
+              !strcmp(uartText + uartUsed - 2U, "\r\n"));
   fputs(uartText, stdout);
 
   HOST_STEP("解锁清除旧快照，后退中左后轮持续反转按当时反馈锁定");
@@ -649,7 +748,7 @@ static void TestStartupReverse(void)
   HOST_STEP("实车快照只模拟单帧，目标尚小时反号不触发反向保护");
   const unsigned index[] = {3U, 0U, 0U, 1U, 0U};
   const char direction[] = {'F', 'B', 'F', 'F', 'B'};
-  const int target[] = {-144, 175, -150, 207, 257};
+  const int target[] = {-81, 98, -84, 116, 144};
   const int rpm[] = {12, -11, 12, -24, -11};
   const uint64_t elapsed[] = {118000U, 143000U, 123000U, 169000U, 210000U};
   for (unsigned n = 0; n < 5U; ++n)
@@ -708,8 +807,8 @@ static void TestWheelLimits(void)
   Ready(&s, 3000000U);
   Calculate(&s, 3000000U);
   HOST_ASSERT(s.state == 'F' && s.fresh == 15);
-  HOST_ASSERT(lroundf(s.target[0]) == -2078 && lroundf(s.target[1]) == 1039);
-  HOST_ASSERT(lroundf(s.target[2]) == 1039 && lroundf(s.target[3]) == -2078);
+  HOST_ASSERT(lroundf(s.target[0]) == -1027 && lroundf(s.target[1]) == 513);
+  HOST_ASSERT(lroundf(s.target[2]) == 513 && lroundf(s.target[3]) == -1027);
   HOST_STEP("起步前同组时差最多 4 ms，运动中改按单轮 30 ms 检查");
   SpeedTest armed = s;
   armed.state = 'A';
@@ -750,7 +849,7 @@ static void TestWheelLimits(void)
 static void TestWalk(void)
 {
   HOST_STEP("驱动电流限幅与反馈过流");
-  HOST_ASSERT(CURRENT_LIMIT == 7500 && BRAKE_LIMIT == 750);
+  HOST_ASSERT(CURRENT_LIMIT == 6000 && BRAKE_LIMIT == 750);
   SpeedTest s = {.state='F', .start=1000000U};
   s.wheel[2].sample.current_raw = -8001;
   for (uint64_t t = 1000000U; t < 1100000U; t += 1000U) UpdateFeedback(&s, 2, t);
@@ -781,7 +880,7 @@ static void TestWalk(void)
     HOST_ASSERT(s.state == 'L' && !strcmp(s.reason, reasons[n]) && !s.current[0] && s.zeros == 3);
   }
 
-  HOST_STEP("松键按 1.25 m/s² 减速，制动只反向且不超过 750 raw，四轮停稳 150 ms 后清零");
+  HOST_STEP("松键按 0.75 m/s² 减速，制动只反向且不超过 750 raw，四轮停稳 150 ms 后清零");
   for (int sign = -1; sign <= 1; sign += 2)
   {
     s = (SpeedTest){.state=sign > 0 ? 'F' : 'B', .start=2600000U, .lastStep=2999000U, .lastCommand=3000000U};
@@ -802,8 +901,8 @@ static void TestWalk(void)
       if (s.state == 'L') break;
       if (ms % 40U == 0) SendCommand(&s, now, false, 'H', ms);
       Calculate(&s, now);
-      if (ms == 100) HOST_ASSERT(fabsf(s.rampMps - 0.075f) < 0.0001f);
-      if (ms == 140) HOST_ASSERT(sign * s.current[1] < 0 && fabsf(s.rampMps - 0.025f) < 0.0001f);
+      if (ms == 100) HOST_ASSERT(fabsf(s.rampMps - 0.037f) < 0.0001f);
+      if (ms == 140) HOST_ASSERT(sign * s.current[1] < 0 && fabsf(s.rampMps - 0.007f) < 0.0001f);
       if (ms == 161) HOST_ASSERT(s.rampMps == 0);
       if (ms == 300) HOST_ASSERT(s.state == 'D');
       for (unsigned i = 0; i < WHEEL_COUNT; ++i)
@@ -835,7 +934,7 @@ static void TestReplay(FILE *trace)
     Ready(&s, now);
     if (s.state == 'F') Calculate(&s, now);
     s.lastStep = now;
-    if (ms == 2999) HOST_ASSERT(s.state == 'F' && lroundf(s.target[1]) == 2078 && rpm[1] > 10);
+    if (ms == 2999) HOST_ASSERT(s.state == 'F' && lroundf(s.target[1]) == 1027 && rpm[1] > 10);
     if (ms == 3000 || ms == 5000) HOST_ASSERT(s.state == 'F' && s.current[1]);
     for (unsigned i = 0; i < WHEEL_COUNT; ++i)
       if (fabsf(rpm[i]) >= MAX_RPM || abs(s.current[i]) > CURRENT_LIMIT) bounded = false;
@@ -854,6 +953,7 @@ int main(int argc, char **argv)
   FILE *trace = argc > 1 ? fopen(argv[1], "w") : tmpfile();
   HOST_ASSERT(trace != NULL);
   TestSequenceDiagnostics();
+  TestShiftLegAssist();
   TestCommandFlow();
   TestTranslation();
   TestTxResult();

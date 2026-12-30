@@ -14,7 +14,9 @@ SEQUENCE_REASONS = ("seq_used", "seq_token", "seq_expired")
 CSV_HEADER = ("host_s,profile,token,replies,state,reason,ready,fresh,zeros," +
               ",".join(f"{pos}_{v}" for pos in POSITIONS for v in ("target", "rpm", "cmd", "current", "temp")) +
               ",fault_id,fault_target,fault_rpm,fault_prev_cmd,fault_current,fault_temp"
-              ",seq_rx_token,seq_board_token,seq_available,seq_report_age_us,seq_op,seq_prev_op,seq_reply_age_us\n")
+              ",seq_rx_token,seq_board_token,seq_available,seq_report_age_us,seq_op,seq_prev_op,seq_reply_age_us"
+              ",leg_state,leg_fault,leg_fresh,legL_status,legR_status,legL_x_mrad,legR_x_mrad"
+              ",legL_cmd_cNm,legR_cmd_cNm,track_fresh,trackL_status,trackR_status\n")
 DRIVE_PROFILE = "SPEED5"
 REPLY_STALE_US = 100_000
 TRANSLATIONS = ("F", "B", "J", "K", "Q", "E", "1", "2", "3", "4", "5", "6", "7", "8", "M", "N", "O", "T", "a", "b", "c", "d", "e", "f", "g", "h")
@@ -42,6 +44,7 @@ STATES = {"J": "左平移", "K": "右平移", "Q": "左旋", "E": "右旋", "L":
           "M": "左前斜移", "N": "右前斜移", "O": "左后斜移", "T": "右后斜移",
           "a": "左前斜移并左旋", "b": "右前斜移并左旋", "c": "左后斜移并左旋", "d": "右后斜移并左旋",
           "e": "左前斜移并右旋", "f": "右前斜移并右旋", "g": "左后斜移并右旋", "h": "右后斜移并右旋"}
+REPORT_PREFIXES = (b"SPEED1,", b"SPEED2,", b"SPEED3,", b"SPEED4,", b"SPEED5,")
 REASONS = {"boot": "上电", "none": "正常", "stop": "已停止", "limit": "解锁等待超时",
            "timeout": "电脑回包超时", "seq_used": "本轮序号已使用或撤销",
            "seq_token": "回包序号与板端当前序号不符", "seq_expired": "本轮报告已满 60 ms",
@@ -53,10 +56,28 @@ REASONS = {"boot": "上电", "none": "正常", "stop": "已停止", "limit": "�
            "moving": "解锁后车轮移动", "timing": "任务间隔超限", "kinematics": "逆解失败"}
 
 
-def packet(op, token=0):
-    """按板端约定发送操作、当前报告序号和大端 CRC16。"""
-    body = struct.pack(">BcI", 0xA5, op.encode("ascii"), token)
+def packet(op, token=0, shift=False, leg_action=0):
+    """发送底盘操作与独立后腿动作标志，1=抬腿，2=收腿。"""
+    operation = op.encode("ascii")[0] | (0x80 if shift else 0)
+    header = {1: 0xA6, 2: 0xA7}.get(leg_action, 0xA8)
+    body = struct.pack(">BBI", header, operation, token)
     return body + struct.pack(">H", binascii.crc_hqx(body, 0xFFFF))
+
+
+def extract_report_frames(buffer):
+    """按换行或连续 SPEED 标记拆出报告，兼容 DAP CDC 合并换行的旧固件输出。"""
+    if b"\n" in buffer:
+        parts = buffer.split(b"\n")
+        return [part.rstrip(b"\r") for part in parts[:-1]], parts[-1]
+    positions = sorted({position for prefix in REPORT_PREFIXES
+                        for position in range(len(buffer))
+                        if buffer.startswith(prefix, position)})
+    if len(positions) < 2:
+        return [], buffer
+    start = positions[0]
+    frames = [buffer[positions[index]:positions[index + 1]]
+              for index in range(len(positions) - 1)]
+    return frames, buffer[positions[-1]:] if start == 0 else buffer[positions[-1]:]
 
 
 LINK_HEADER = ("rx_host_s,tx_start_s,tx_return_s,event,op,tx_token,rx_token,replies,lines,bytes_written,"
@@ -96,6 +117,7 @@ class Sample:
     fault: tuple = ()
     profile: str = "SPEED1"
     sequence: tuple = ()
+    leg_diagnostics: tuple = ()
 
     def fault_text(self):
         """将触发保护瞬间的数据单独显示，避免与停止后的实时零指令混淆。"""
@@ -118,14 +140,31 @@ class Sample:
             values.extend([""] * (5 - len(wheel)))
         values.extend(self.fault or [""] * 6)
         values.extend(self.sequence or [""] * 7)
+        values.extend(self.leg_diagnostics or [""] * 12)
         return ",".join(map(str, values)) + "\n"
+
+    def leg_text(self):
+        """显示板端后腿状态、故障、位置、力矩给定及履带反馈。"""
+        if not self.leg_diagnostics:
+            return "腿/履带诊断字段缺失"
+        (state, fault, leg_fresh, left_status, right_status, left_x, right_x,
+         left_tq, right_tq, track_fresh, left_track, right_track) = self.leg_diagnostics
+        states = ("IDLE", "PRECHECK", "ENABLE", "PRELOAD", "HOME", "EXTEND",
+                  "HOLD", "LOWER", "UNLOAD", "DISABLING", "DONE", "FAULT")
+        faults = ("NONE", "FEEDBACK", "TEMP", "TORQUE", "SKEW", "STALL", "LIMIT",
+                  "ESTOP", "ATTITUDE", "DISABLE", "CONFIG", "STATUS")
+        state_name = states[state] if state < len(states) else str(state)
+        fault_name = faults[fault] if fault < len(faults) else str(fault)
+        return (f"腿 {state_name}/{fault_name} · 新鲜 0x{leg_fresh:X} · 状态 {left_status}/{right_status} · "
+                f"位置 {left_x / 1000:.3f}/{right_x / 1000:.3f} rad · 给定 {left_tq / 100:.2f}/{right_tq / 100:.2f} N·m · "
+                f"履带新鲜 0x{track_fresh:X} 状态 {left_track}/{right_track}")
 
     @classmethod
     def parse(cls, line):
         """只识别速度专项的完整报告，拒绝其他镜像及截断的串口数据。"""
         f = line.decode("ascii").strip().split(",")
         if ((f[0], len(f)) not in (("SPEED1", 20), ("SPEED2", 34), ("SPEED3", 34), ("SPEED4", 34),
-                                  ("SPEED5", 34), ("SPEED5", 40))
+                                  ("SPEED5", 34), ("SPEED5", 40), ("SPEED5", 46), ("SPEED5", 52))
                 or (f[3] in ("J", "K") and f[0] not in ("SPEED4", "SPEED5"))
                 or (f[3] in ("Q", "E") and f[0] != "SPEED5")
                 or (f[3] in "12345678MNOT" and f[0] != "SPEED5")
@@ -136,8 +175,8 @@ class Sample:
         width = 3 if f[0] == "SPEED1" else 5
         fault = ()
         sequence = ()
-        if len(f) == 40:
-            rx, board, available, age, op, previous = map(int, f[34:])
+        if len(f) in (40, 52):
+            rx, board, available, age, op, previous = map(int, f[34:40])
             if (f[3] != "L" or f[4] not in SEQUENCE_REASONS or available not in (0, 1)
                     or not all(0 <= value <= 0xFFFFFFFF for value in (rx, board, age))
                     or not all(0 <= value <= 255 for value in (op, previous))):
@@ -147,6 +186,18 @@ class Sample:
             commands = TRANSLATIONS + ("P", "V", "H", "R", "X")
             sequence = (rx, board, available, age, chr(op) if chr(op) in commands else f"0x{op:02X}",
                         chr(previous) if chr(previous) in commands else "", reply_age)
+        leg_diagnostics = ()
+        if len(f) in (46, 52):
+            offset = 40 if len(f) == 52 else 34
+            data = tuple(map(int, f[offset:offset + 12]))
+            (leg_state, leg_fault, leg_fresh, left_status, right_status, left_x, right_x,
+             left_tq, right_tq, track_fresh, left_track, right_track) = data
+            if (leg_state > 11 or leg_fault > 11 or leg_fresh > 3 or track_fresh > 3
+                    or left_status > 15 or right_status > 15 or left_track > 15 or right_track > 15
+                    or not (-1000 <= left_x <= 1000 and -1000 <= right_x <= 1000)
+                    or not (-3000 <= left_tq <= 3000 and -3000 <= right_tq <= 3000)):
+                raise ValueError("腿/履带诊断字段无效")
+            leg_diagnostics = data
         if width == 5:
             data = tuple(map(int, f[28:34]))
             if f[4] in WHEEL_REASONS:
@@ -156,7 +207,8 @@ class Sample:
             elif any(data):
                 raise ValueError("无单轮故障时快照应为空")
         return cls(int(f[1]), int(f[2]), f[3], f[4], f[5] == "1", int(f[6]), int(f[7]),
-                   [tuple(map(int, f[i:i+width])) for i in range(8, 8 + 4*width, width)], fault, f[0], sequence)
+                   [tuple(map(int, f[i:i+width])) for i in range(8, 8 + 4*width, width)], fault, f[0], sequence,
+                   leg_diagnostics)
 
 
 class Control:
@@ -169,10 +221,21 @@ class Control:
         self.transition_from = None
         self.transition_next = None
         self.last_reply_progress_token = None
+        self.shift_held = False
+        self.leg_action = 0
         self.stop()
+
+    def command(self, op, token=None):
+        """保持底盘操作符，并在操作字节最高位携带 Shift 状态。"""
+        # 键盘边沿和受控停车也必须引用最近一份板端报告序号。
+        # token=0 只用于尚未收到任何报告的急停 X 帧，不能拿来提交普通命令。
+        if token is None:
+            token = self.last.token if self.last is not None else 0
+        return packet(op, token, self.shift_held and self.drive, self.leg_action)
 
     def stop(self):
         """撤销本机许可和按住状态，返回无需序号的停止帧。"""
+        self.shift_held = False
         self.op = "P"
         self.pending = None
         self.transition_from = None
@@ -184,7 +247,7 @@ class Control:
         if (not self.drive or not self.link or self.last is None
                 or self.last.profile != DRIVE_PROFILE or direction not in TRANSLATIONS):
             return
-        if self.last.state == "L" and self.last.ready and self.op == "P":
+        if self.last.state == "L" and self.last.ready and self.op in ("P", "H"):
             self.pending = direction
             self.op = "A"
         elif self.last.state == "A" and self.op == "P":
@@ -214,7 +277,7 @@ class Control:
                 self.transition_next = direction
                 self.transition_from = current
                 self.op = "D"
-                return packet("R")
+                return self.command("R")
         else:
             self.press(direction)
         return None
@@ -236,7 +299,7 @@ class Control:
             self.op = "D"
             self.transition_from = None
             self.transition_next = None
-            return packet("R")
+            return self.command("R")
         return self.stop()
 
     def reply(self, sample):
@@ -258,23 +321,27 @@ class Control:
         queued_rearm = self.op == "D" and self.transition_next is not None
         if not self.link or sample.fresh != 15 or (sample.zeros and not queued_rearm):
             self.stop()
+        if self.shift_held and self.op == "P":
+            return self.command("P", sample.token)
+        if self.op == "H" and sample.state in ("L", "A"):
+            return self.command("H", sample.token)
         if sample.state == "L":
             if self.op == "A" and sample.ready:
-                return packet("V", sample.token)
+                return self.command("V", sample.token)
             if self.transition_next is not None and sample.ready:
                 self.pending, self.transition_next = self.transition_next, None
                 self.op = "A"
-                return packet("V", sample.token)
+                return self.command("V", sample.token)
             if self.transition_next is not None:
-                return packet("P", sample.token)
+                return self.command("P", sample.token)
             self.stop()
         elif sample.state == "A" and self.op == "A":
             if self.pending is not None:
                 direction, self.pending = self.pending, None
                 self.op = direction
-                return packet(direction, sample.token)
+                return self.command(direction, sample.token)
             self.op = "H"
-            return packet("H", sample.token)
+            return self.command("H", sample.token)
         elif self.op in TRANSLATIONS and sample.state in TRANSLATIONS:
             if sample.state == self.op:
                 self.transition_from = None
@@ -283,16 +350,16 @@ class Control:
             elif self.transition_from != sample.state:
                 self.stop()
         elif self.op == "D" and sample.state == "D":
-            return packet("H", sample.token)
+            return self.command("H", sample.token)
         elif self.op == "D" or (sample.state != "A" and sample.state != self.op):
             self.stop()
-        return packet(self.op, sample.token)
+        return self.command(self.op, sample.token)
 
 
 class InputMonitor:
     """跟踪窗口收到的键鼠事件，按键边沿由调用方选择是否接入驱动。"""
     KEY_RELEASE_CONFIRM_MS = 180
-    keys = {"w": "前进", "a": "左平移", "s": "后退", "d": "右平移", "q": "左旋", "e": "右旋"}
+    keys = {"w": "前进", "a": "左平移", "s": "后退", "d": "右平移", "q": "左旋", "e": "右旋", "up": "收腿", "down": "抬腿32°"}
     buttons = {1: "左键", 2: "中键", 3: "右键"}
 
     def __init__(self, window, render, edge=None):
@@ -309,8 +376,8 @@ class InputMonitor:
         if name not in self.keys:
             return
         if down:
-            opposite = {"w": "s", "s": "w", "a": "d", "d": "a", "q": "e", "e": "q"}[name]
-            if opposite in self.pending:
+            opposite = {"w": "s", "s": "w", "a": "d", "d": "a", "q": "e", "e": "q"}.get(name)
+            if opposite is not None and opposite in self.pending:
                 self.finish_release(opposite)
         if name in self.pending:
             timer, _ = self.pending[name]
@@ -324,7 +391,7 @@ class InputMonitor:
             if name not in self.held:
                 self.held.add(name)
                 if self.edge:
-                    self.edge(name, True)
+                    self.edge("leg_lower" if name == "up" else ("leg_raise" if name == "down" else name), True)
                 self.render()
         elif name in self.held:
             # 等待系统长按重复按下，避免把自动重复误判成真实松键。
@@ -337,7 +404,7 @@ class InputMonitor:
         self.pending.pop(name, None)
         self.held.discard(name)
         if self.edge:
-            self.edge(name, False)
+            self.edge("leg_lower" if name == "up" else ("leg_raise" if name == "down" else name), False)
         self.render()
 
     def mouse(self, number, down):
@@ -378,6 +445,16 @@ class DriveInputs:
 
     def change(self, source, down):
         """重算平移与偏航分量，接受异轴组合并拒绝同轴冲突。"""
+        if source == "shift":
+            source = "leg_raise"
+        if source in ("leg_raise", "leg_lower"):
+            if down and self.control.drive:
+                self.control.leg_action = 1 if source == "leg_raise" else 2
+                self.write(self.control.command(self.control.op))
+            elif not down and ((source == "leg_raise" and self.control.leg_action == 1) or
+                               (source == "leg_lower" and self.control.leg_action == 2)):
+                self.control.leg_action = 0
+            return
         if down and source in self.held or not down and source not in self.held:
             return
         if down:
@@ -443,7 +520,8 @@ def attach_input_monitor(root, body, key_edge=None, mouse_up=None):
     box.grid(row=11, columnspan=6, sticky="ew", pady=(12, 0))
     badges = {}
     for i, (key, direction) in enumerate(InputMonitor.keys.items()):
-        badges[key] = tk.Label(box, width=9, text=f"{key.upper()} {direction}")
+        key_label = "↑" if key == "up" else ("↓" if key == "down" else key.upper())
+        badges[key] = tk.Label(box, width=9, text=f"{key_label} {direction}")
         badges[key].grid(row=0, column=i, padx=3, pady=3)
     for i, (number, label) in enumerate(InputMonitor.buttons.items()):
         badges[number] = tk.Label(box, width=5, text=label)
@@ -488,6 +566,10 @@ def input_result(source, down, drive, control, inputs):
     """只读解释本机按键处理结果。板端是否进入运动仍以遥测为准。"""
     if not down:
         return "已收到松开"
+    if source == "leg_raise":
+        return "↓ 已按下，串口1请求抬腿" if drive else "仅观察"
+    if source == "leg_lower":
+        return "↑ 已按下，串口1请求收腿" if drive else "仅观察"
     if not drive:
         return "仅观察"
     if inputs.blocked:
@@ -531,7 +613,7 @@ def run(root, port, drive, log, events=None, trace=None):
             state = control.last.state if control.last else ""
             events.write(f"{time.monotonic():.3f},{source},{edge},{state},{control.op},{message}\n")
 
-    root.title("RM2027 重装 · 板1四轮速度联检")
+    root.title("RM2027 重装 · 板1底盘与腿履带联动")
     body = ttk.Frame(root, padding=18)
     body.grid()
     mode = ttk.Label(body, text="等待固件版本", font=("", 15, "bold"))
@@ -574,7 +656,7 @@ def run(root, port, drive, log, events=None, trace=None):
         """窗口失焦撤销许可，鼠标拖离只撤销鼠标驱动。"""
         if event.type == tk.EventType.FocusOut:
             if event.widget == root:
-                if control.op != "P":
+                if control.op != "P" or control.shift_held:
                     stop()
                 # 保留曾经按下的方向，防止切回时的系统自动重复取得新许可。
                 # 若已在别处松开，再在面板按下并松开一次即可清除此方向。
@@ -587,8 +669,8 @@ def run(root, port, drive, log, events=None, trace=None):
         root.destroy()
 
     ttk.Button(body, text="停止 Esc", command=stop, state="disabled" if port is None else "normal").grid(row=9, column=4, columnspan=2)
-    ttk.Label(body, text=("W A S D Q E 只显示本机输入，可同时按键。" if port is None else
-                          "W/S 前后 · A/D 平移 · Q/E 原地旋转 · 按住驱动、松开停车 · 首次按键自动解锁 · Esc 急停")).grid(
+    ttk.Label(body, text=("W A S D Q E 与 ↑ 只显示本机输入，可同时按键。" if port is None else
+                          "W/S 前后 · A/D 平移 · Q/E 原地旋转 · ↓ 抬腿 · ↑ 收腿 · 行驶中麦轮继续、履带差速 · Esc 急停")).grid(
         row=10, columnspan=6, pady=(12, 0))
     for button in directions:
         button.bind("<Leave>", cancel)
@@ -609,7 +691,7 @@ def run(root, port, drive, log, events=None, trace=None):
             max_read_gap_us = max(max_read_gap_us, round((read_time - last_read) * 1e6))
             last_read = read_time
             if time.monotonic() - last_time >= 0.1 or len(buf) > 512:
-                if control.op != "P":
+                if control.op != "P" or control.shift_held:
                     stop()
                 control.last = None
                 control.link = False
@@ -622,9 +704,9 @@ def run(root, port, drive, log, events=None, trace=None):
                         cell.config(text="—")
                 if len(buf) > 512:
                     buf.clear()
-            if b"\n" in buf:
-                lines = buf.split(b"\n")
-                buf[:] = lines.pop()
+            lines, remainder = extract_report_frames(buf)
+            if lines:
+                buf[:] = remainder
                 if len(lines) > 1:
                     stop()
                     control.last = None
@@ -637,7 +719,7 @@ def run(root, port, drive, log, events=None, trace=None):
                 walk = sample.profile == DRIVE_PROFILE
                 detail = "按住持续驱动 · 松键减速 · 未测功率" if walk else "旧版固件仅观察"
                 mode.config(text=("持续驱动" if drive and walk else "仅观察") + " · " + sample.profile + " · " + detail)
-                fault_label.config(text=sample.fault_text() + ("" if sample.fault or sample.sequence else "\n"))
+                fault_label.config(text=sample.fault_text() + "\n" + sample.leg_text())
                 status.config(text=f"{STATES[sample.state]} · {REASONS[sample.reason]} · 待确认零帧 {sample.zeros}")
                 for i, values in enumerate(sample.wheels):
                     for cell, value in zip(cells[i], (*values, "—", "—")):

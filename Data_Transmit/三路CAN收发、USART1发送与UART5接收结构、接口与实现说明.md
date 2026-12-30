@@ -2,7 +2,7 @@
 
 ## 一、目录结构与调用逻辑
 
-`Data_Transmit/` 负责三条数据路径。UART5 在板1正式固件中接收遥控字节，交给 [RC_Control](../RC_Control_Computation/遥控器接收与解码结构、接口与实现说明.md) 解码。CAN 接收时，中断从硬件 FIFO0 取帧，按总线分别入队，板级任务再取走。CAN 发送时，板级任务把一帧交给 CAN 控制器，并保留这帧的请求对象。后续轮询读取本机控制器的发送事件（TX Event），把发送结果写回该对象。USART1 在常规镜像中发送诊断文本，先将文本放入软件环形缓冲，再由 USART1 中断逐字节送入发送寄存器。只有板1电脑点动专项定义 `UART1_RX_ENABLE=1` 后，USART1 同一中断入口才额外接收 DAP 虚拟串口的指令字节并放入 64 字节队列。
+`Data_Transmit/` 负责三条数据路径。UART5 在板1正式固件中接收遥控字节，交给 [RC_Control](../RC_Control_Computation/遥控器接收与解码结构、接口与实现说明.md) 解码。CAN接收时，CAN1/2由中断读取FIFO0，CAN3由板级任务调用`Mc02Can_Poll()`读取FIFO0；三路沿用各自的软件队列和原有路由。CAN 发送时，板级任务把一帧交给 CAN 控制器，并保留这帧的请求对象。后续轮询读取本机控制器的发送事件（TX Event），把发送结果写回该对象。USART1 在常规镜像中发送诊断文本，先将文本放入软件环形缓冲，再由 USART1 中断逐字节送入发送寄存器。只有板1电脑点动专项定义 `UART1_RX_ENABLE=1` 后，USART1 同一中断入口才额外接收 DAP 虚拟串口的指令字节并放入 64 字节队列。
 
 | 模块 | 管理的状态 | 声明与实现 |
 | --- | --- | --- |
@@ -16,7 +16,8 @@
 
 ```mermaid
 flowchart TD
-    IRQ[FDCAN 接收中断] --> Check[读 FIFO0、记时标、校验]
+    IRQ[CAN1/2接收中断] --> Check[读 FIFO0、记时标、校验]
+    Poll3[板级任务Mc02Can_Poll] -->|CAN3| Check
     Check --> Q[对应总线的软件队列]
     Q --> App[板级任务按总线取帧]
     App --> Req[提交 CAN 发送请求]
@@ -52,7 +53,7 @@ flowchart TD
 
 | 接口 | 参数与作用 | 返回值 |
 | --- | --- | --- |
-| `Mc02Can_Poll()` | 无参。板级任务更新时基，处理三路发送事件与错误状态 | `void` |
+| `Mc02Can_Poll()` | 无参。板级任务更新时基，处理三路发送及错误状态，并最多搬运16帧CAN3数据 | `void` |
 | `Mc02Can_TakeRxBus(bus, out)` | `out` 是调用者提供的可写 `Mc02CanFrame *`。从 `bus` 队首弹出一帧并复制到 `*out` | `true` 表示取到帧，队列空、总线号无效或 `out` 为空时为 `false` |
 | `Mc02Can_TakeRx(out)` | `out` 同上。按 CAN1、CAN2、CAN3 的顺序查找可取帧，来源见 `out->bus` | `true` 表示已复制并弹出一帧，否则为 `false` |
 | `Mc02Can_SendRequest(bus, id, dlc, data, request)` | `id` 为标准帧标识符，`dlc` 为 0–8 之间的载荷字节数，具体长度受帧规则约束。`data` 为非空的 8 字节载荷缓冲。`request` 为可写 `Mc02CanTxRequest *`，须保留到 `Pending` 清零 | `HAL_OK` 为驱动受理，`HAL_BUSY` 为该路已有在途请求，`HAL_ERROR` 为参数、初始化状态、帧校验或硬件入队失败 |
@@ -94,7 +95,7 @@ flowchart TD
 
 ### 初始化、共享内存与时间
 
-**`Mc02Can_Init`** 检查三个句柄，清空统计、接收队列、在途请求指针及标记序号，按传入顺序保存句柄。随后启用 DWT `CYCCNT` 并清零软件时基。对每路 FDCAN，依次设置全局过滤、启动外设并启用 FIFO0 与错误通知。全局过滤将未匹配的标准帧送入 FIFO0，拒绝未匹配的扩展帧和远程帧。最后调用布局检查，成功后才置 `inited`。若中途有 HAL 操作失败，函数立即返回，之前已启动的端口没有回滚步骤。见 [Mc02CanBus.c](Mc02CanBus.c)。
+**`Mc02Can_Init`** 检查三个句柄，清空统计、接收队列、在途请求指针及标记序号，按传入顺序保存句柄。随后启用 DWT `CYCCNT` 并清零软件时基。对每路FDCAN设置全局过滤并启动外设，仅CAN1/2启用FIFO0与错误通知；CAN3由`Mc02Can_Poll`取帧并读取错误状态。全局过滤将未匹配的标准帧送入 FIFO0，拒绝未匹配的扩展帧和远程帧。最后调用布局检查，成功后才置 `inited`。若中途有 HAL 操作失败，函数立即返回，之前已启动的端口没有回滚步骤。见 [Mc02CanBus.c](Mc02CanBus.c)。
 
 **`Mc02Can_MessageRamLayoutOk`** 从 HAL 已算出的 `StandardFilterSA` 和 `EndAddress` 取得每路区间。减去 `SRAMCAN_BASE` 再除以 4，将地址换成 32 位字偏移。对每段 `[start, end)` 检查 `start < end`、`end ≤ 2560`，再与之前的区间逐一比较。相邻段可共享边界，交叠则返回 `false`。
 
@@ -124,7 +125,7 @@ flowchart TD
 
 **`Mc02Can_Abort`** 空指针或已经结束的请求会立即返回。对于仍在途的请求，按对象地址查找所属总线，匹配后向 HAL 发出中止请求。此函数不会直接写 `Pending` 或 `DoneUs`，后续发送事件或软件超时才结束跟踪。
 
-**`Mc02Can_Poll`** 初始化后先调用 `Mc02Can_TimeUs64` 更新持续时基，再逐路处理 TX Event、超时及错误状态。接收帧入队由中断驱动，取出帧则由上层调用 `TakeRxBus` 或 `TakeRx`。
+**`Mc02Can_Poll`** 初始化后先调用 `Mc02Can_TimeUs64` 更新持续时基，再逐路处理 TX Event、超时及错误状态。随后从CAN3 FIFO0最多搬运16帧，沿用格式检查、角色路由和软件队列。CAN1/2仍由中断入队，上层继续调用`TakeRxBus`或`TakeRx`取帧。
 
 ### USART1 环形发送
 
@@ -158,3 +159,10 @@ flowchart TD
 **`Uart1Buffer_ReadByte`** 只在 `UART1_RX_ENABLE=1` 时存在。USART1 中断读取 RDR 后将字节写入 64 字节单生产者/单消费者环。板级任务每轮最多读 64 字节，并在 `ChassisSpeed.c` 中完成 8 字节命令拼接、CRC16 和报告序号检查。若 USART 硬件报告 ORE、FE、NE，或软件接收环满，接口先返回 `-2` 并丢弃积压字节，速度专项随即锁定，避免把故障前后的数据拼成运动指令。
 
 该接收宏仅加入 `mc02_chassis_speed` 的 PlatformIO 编译选项。常规正式双板和只读镜像保留 USART1 发送路径，不编译接收函数，也不改变 CubeMX 的 USART1 引脚与波特率配置。专项操作步骤见[板1四麦轮速度闭环与电脑点动说明](../Test/Chassis_Speed/板1四麦轮速度闭环与电脑持续驱动说明.md)。
+
+
+## 四、调参指南
+
+CAN3接收采用交接中验证过的任务轮询，常规板级服务目标节拍为1ms，每次最多读取16帧。保持CAN1/2原中断配置，避免为排查升级超时而重新启用CAN3接收中断。`rx_us`记录实际软件读出时刻，CAN3可能比物理到帧时刻晚一个任务调度间隔。
+
+检查CAN3链路时同时观察板级轮询是否推进、接收计数、FIFO丢帧与队列丢帧。编译通过不代表板端已经换成新版本。公共初始化接口要求调用前已完成`MX_FDCANx_Init()`。板间链路专用FDCAN3，单板电机总线CAN1/CAN2不参与板间协议。

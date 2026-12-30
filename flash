@@ -1,0 +1,6 @@
+#!/bin/sh
+# 重装统一烧录入口，兼容步兵工程single用法，默认SWD直接更新板1。
+case "${1-}" in
+    single) shift ;;
+esac
+exec python3 -B "$(dirname "$0")/Flashing_Methods/Python/flash.py" "$@"

@@ -11,7 +11,7 @@
 #include <stdint.h>
 
 /* 三路 CAN 由本模块统一管理，角色与设备路由见 Mc02CanProtocol.h。
- * ISR 记录 DWT 到达时标并按总线入队，应用只在板级任务消费队列。
+ * CAN1/2由ISR、CAN3由Mc02Can_Poll读取FIFO并记DWT时标，应用在板级任务消费队列。
  * TX 使用 Event FIFO 的 MessageMarker 判定真实完成，入队不等于 TXOK。
  * 本轮保留既有 Mc02Can_* 接口和统计字段，便于历史日志与专项对照。
  */
@@ -24,12 +24,12 @@ typedef struct {
     uint16_t id;  /*!< 经典 CAN 标准帧标识符。 */
     uint8_t dlc;  /*!< 有效载荷长度，字节。 */
     uint8_t data[8];  /*!< 原始载荷，前 dlc 个字节有效。 */
-    uint64_t rx_us;     /* 中断收到的 64 位连续微秒时标 */
+    uint64_t rx_us;     /* 从硬件FIFO读出的64位连续微秒时标，CAN3为轮询采样时刻 */
 } Mc02CanFrame;
 
 typedef struct {
     /* 每总线（索引 bus-1）统计 */
-    uint32_t rx_frames[3];       /* 中断读到的全部数据帧 */
+    uint32_t rx_frames[3];       /* ISR或轮询从硬件FIFO读到的全部数据帧 */
     uint32_t rx_accepted[3];     /* 通过协议路由进入队列 */
     uint32_t rx_rejected[3];     /* 路由/帧格式拒绝 */
     uint32_t rx_fifo_lost[3];    /* 硬件 RX FIFO0 溢出丢帧事件 */
@@ -76,7 +76,7 @@ typedef struct {
 extern volatile Mc02CanStats g_mc02_can_stats;
 
 /**
- * @brief 上电时由 HeavyBoard_Init 绑定三个已完成 CubeMX 初始化的外设，启动队列与中断通知。
+ * @brief 上电时绑定三个已完成CubeMX初始化的外设，启动队列和CAN1/2中断，CAN3采用任务轮询。
  * @param[in] can1 FDCAN1 硬件句柄，逻辑总线号 1。
  * @param[in] can2 FDCAN2 硬件句柄，逻辑总线号 2。
  * @param[in] can3 FDCAN3 硬件句柄，逻辑总线号 3。
@@ -85,12 +85,12 @@ extern volatile Mc02CanStats g_mc02_can_stats;
 HAL_StatusTypeDef Mc02Can_Init(FDCAN_HandleTypeDef *can1, FDCAN_HandleTypeDef *can2,
                                FDCAN_HandleTypeDef *can3);
 /**
- * @brief 板级任务维护微秒时基，检查各路发送完成与总线错误。未完成初始化时直接返回。
+ * @brief 板级任务维护微秒时基，检查三路发送和错误，最多取16帧CAN3数据。未初始化时直接返回。
  */
 void Mc02Can_Poll(void);
 /**
  * @brief 按 CAN1、CAN2、CAN3 的顺序取出首个可用帧，每次最多一帧。
- * @param[out] out 可写帧对象，bus 指明来源，rx_us 为中断从 FIFO 取出时的微秒时标。
+ * @param[out] out 可写帧对象，bus指明来源，rx_us为ISR或轮询从FIFO取出时的微秒时标。
  * @return 已复制并移出队列为 true。空指针或三路都没有帧返回 false，保留原输出。
  */
 bool Mc02Can_TakeRx(Mc02CanFrame *out);

@@ -136,7 +136,8 @@ static void push_rx(unsigned bi, uint16_t id, uint8_t dlc, const uint8_t data[8]
 }
 
 /**
- * @brief ISR 每次最多读取 16 帧，并在读出时取 DWT 时标。先检查帧格式、长度和角色路由，再入软件队列。
+ * @brief 每次最多读取16帧，在硬件出队时取DWT时标。CAN1/2由ISR调用，CAN3由板级轮询调用。
+ * @param[in] bi 已绑定的总线下标，0=CAN1、1=CAN2、2=CAN3；检查帧格式和路由后进入同一软件队列。
  */
 static void drain_rx_hw(unsigned bi)
 {
@@ -300,8 +301,9 @@ HAL_StatusTypeDef Mc02Can_Init(FDCAN_HandleTypeDef *can1, FDCAN_HandleTypeDef *c
                                          FDCAN_REJECT_REMOTE, FDCAN_REJECT_REMOTE) != HAL_OK)
             return HAL_ERROR;
         if (HAL_FDCAN_Start(h) != HAL_OK) return HAL_ERROR;
-        /* 仅使能 RX FIFO0 新帧/溢出及错误状态中断；TX 完成通过 Event FIFO 轮询 */
-        if (HAL_FDCAN_ActivateNotification(
+        /* 沿用交接包修复：CAN3由任务轮询接收，避开已知FDCAN3中断卡住路径。
+         * CAN1/2保留接收与错误中断，三路TX完成仍由Event FIFO轮询。 */
+        if (i < 2u && HAL_FDCAN_ActivateNotification(
                 h, FDCAN_IT_RX_FIFO0_NEW_MESSAGE | FDCAN_IT_RX_FIFO0_MESSAGE_LOST |
                    FDCAN_IT_BUS_OFF | FDCAN_IT_ERROR_PASSIVE | FDCAN_IT_ERROR_WARNING,
                 0u) != HAL_OK)
@@ -403,7 +405,7 @@ void Mc02Can_TxPoll(void)
 }
 
 /**
- * @brief 先采样时钟以延续 64 位时基，再检查每条总线的完成事件和错误标志。
+ * @brief 板级任务延续64位时基、处理三路发送与错误状态，再从CAN3 FIFO0最多搬运16帧。
  */
 void Mc02Can_Poll(void)
 {
@@ -413,6 +415,8 @@ void Mc02Can_Poll(void)
         poll_tx_events(b);
         poll_errors(b);
     }
+    /* CAN3接收唯一正常入口，CAN1/2继续由中断搬运，避免同一FIFO并行消费。 */
+    drain_rx_hw(2u);
 }
 
 /**

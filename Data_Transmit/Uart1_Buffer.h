@@ -5,6 +5,12 @@
 #ifndef UART1_BUFFER_H
 #define UART1_BUFFER_H                   /*!< 防止重复包含。 */
 
+#ifdef MC02_SINGLE_DAP_BRIDGE
+#include <stdint.h>
+/** @brief 任务内发送一条升级应答。data 为字节序列，length 为序列长度。 */
+void Uart1Buffer_WriteBytes(const uint8_t *data, uint16_t length);
+#endif
+
 #ifndef UART1_RX_ENABLE
 #define UART1_RX_ENABLE 0U               /*!< USART1 命令接收开关，仅板1电脑点动专项启用。 */
 #endif

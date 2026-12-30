@@ -24,12 +24,12 @@
 #define MAX_STEP_US     5000U    /*!< 板级轮询间隔上限，µs。 */
 
 /* 电流、温度与转速边界 */
-#define CURRENT_LIMIT   7500.0f  /*!< 每轮电流指令上限，raw，约 9.16 A。 */
+#define CURRENT_LIMIT   6000.0f  /*!< 欠压排查档每轮电流指令上限，raw，约 7.32 A。 */
 #define CURRENT_MARGIN  500.0f   /*!< 电调反馈过流门槛相对指令限幅的余量，raw。 */
 #define OVERCURRENT_US  100000U  /*!< 反馈过流持续时间上限，µs。 */
 #define DERATE_TEMP_C   55U      /*!< 单轮达到此温度时该轮目标转速减半，℃。 */
 #define MAX_TEMP_C      80U      /*!< 任一轮反馈温度达到此值停止驱动，℃。 */
-#define MAX_RPM         2300     /*!< 单轮实测转子转速绝对值达到此值即停机，rpm。相对 2078 rpm 满目标留约 222 rpm 反馈余量。 */
+#define MAX_RPM         2300     /*!< 单轮实测转子转速绝对值达到此值即停机，rpm。相对 1027 rpm 满目标保留约 1273 rpm 反馈余量。 */
 #define RIM_MAX_MPS     0.850f   /*!< 本轮测试的轮缘给定上限，m/s。平移与旋转组合也受此限制。实测超速由 MAX_RPM 单独判断。 */
 #define TARGET_BOUND_RPM 3000.0f /*!< 内部目标上限及编码器连续性估算上界，转子 rpm。 */
 

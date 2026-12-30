@@ -65,11 +65,16 @@ static bool QueueRx(HostCanPort *port, FDCAN_RxHeaderTypeDef header, const uint8
 }
 
 
-/** @brief 向 port 的 FIFO0 放一帧，复制 8 字节 data 后直接触发正式驱动接收回调。 */
+/** @brief 向FIFO0放一帧，CAN1/2触发接收回调，CAN3经正式任务轮询搬运。
+ * @param[in,out] port 模拟物理端口。
+ * @param[in] header 已构造的帧头。
+ * @param[in] data 至少8字节的载荷缓冲，本函数立即复制。
+ */
 static void Receive(HostCanPort *port, FDCAN_RxHeaderTypeDef header, const uint8_t data[8])
 {
   HOST_ASSERT(QueueRx(port, header, data));
-  HAL_FDCAN_RxFifo0Callback(&port->handle, FDCAN_IT_RX_FIFO0_NEW_MESSAGE);
+  if (port == &can3) Mc02Can_Poll();
+  else HAL_FDCAN_RxFifo0Callback(&port->handle, FDCAN_IT_RX_FIFO0_NEW_MESSAGE);
 }
 
 
@@ -105,6 +110,7 @@ static void TestInit(void)
   InitBuses();
   HOST_ASSERT(can1.handle.State == HAL_FDCAN_STATE_BUSY && can2.handle.State == HAL_FDCAN_STATE_BUSY &&
               can3.handle.State == HAL_FDCAN_STATE_BUSY);
+  HOST_ASSERT(can1.regs.IE != 0U && can2.regs.IE != 0U && can3.regs.IE == 0U);
   can2.handle.msgRam.StandardFilterSA = can1.handle.msgRam.EndAddress - 4U;
   HOST_ASSERT(!Mc02Can_MessageRamLayoutOk());
   can2.handle.msgRam.StandardFilterSA = can1.handle.msgRam.EndAddress;
@@ -123,6 +129,28 @@ static void TestInit(void)
   DWT->CYCCNT = 320U;
   HOST_ASSERT(Mc02Can_TimeUs64() == ((1ULL << 32) + 320U) / HOST_CYCLES_PER_US);
   HOST_ASSERT(hostPrimask == 0U);
+}
+
+
+/** @brief 验证CAN3无接收中断仍由Poll搬运，CAN1/2的接收中断机制保持原样。 */
+static void TestCan3Polling(void)
+{
+  HOST_STEP("CAN3中断关闭，任务轮询取帧；CAN1/2继续使用接收中断");
+  InitBuses();
+  uint8_t data[8] = {0x02U};
+  Mc02CanFrame frame;
+  HOST_ASSERT(QueueRx(&can3, Header(peerId), data));
+  Mc02Can_TxPoll();
+  HOST_ASSERT(can3.fill == 1U && !Mc02Can_TakeRxBus(3U, &frame));
+  DWT->CYCCNT = 1000U * HOST_CYCLES_PER_US;
+  Mc02Can_Poll();
+  HOST_ASSERT(can3.fill == 0U && Mc02Can_TakeRxBus(3U, &frame));
+  HOST_ASSERT(frame.id == peerId && frame.rx_us == 1000U);
+  HOST_ASSERT(QueueRx(&can1, Header(0x201U), data));
+  Mc02Can_Poll();
+  HOST_ASSERT(can1.fill == 1U && !Mc02Can_TakeRxBus(1U, &frame));
+  HAL_FDCAN_RxFifo0Callback(&can1.handle, FDCAN_IT_RX_FIFO0_NEW_MESSAGE);
+  HOST_ASSERT(Mc02Can_TakeRxBus(1U, &frame) && can1.fill == 0U);
 }
 
 
@@ -235,21 +263,21 @@ static void TestErrors(void)
     HOST_ASSERT(!g_mc02_can_stats.rx_fifo_lost[i] && !g_mc02_can_stats.bus_offs[i]);
   }
 
-  HOST_STEP("模拟 FIFO0 读取失败，下次回调取回原帧");
+  HOST_STEP("模拟CAN3 FIFO0读取失败，下次任务轮询取回原帧");
   can3.failRead = true;
   Receive(&can3, Header(peerId), data);
   HOST_ASSERT(can3.fill == 1U && !Mc02Can_TakeRx(&frame) && g_mc02_can_stats.rx_frames[2] == 13U);
-  HAL_FDCAN_RxFifo0Callback(&can3.handle, FDCAN_IT_RX_FIFO0_NEW_MESSAGE);
+  Mc02Can_Poll();
   HOST_ASSERT(Mc02Can_TakeRx(&frame) && frame.bus == 3U && frame.data[0] == data[0]);
 
-  HOST_STEP("FIFO0 积压 16 帧再溢出，一次中断按序搬空，硬件与软件丢帧分开统计");
+  HOST_STEP("CAN3 FIFO0积压16帧再溢出，一轮任务按序搬空，硬件与软件丢帧分开统计");
   for (unsigned i = 0; i < HOST_FIFO0_SIZE; ++i)
   {
     data[0] = (uint8_t)i;
     HOST_ASSERT(QueueRx(&can3, Header(peerId), data));
   }
   HOST_ASSERT(!QueueRx(&can3, Header(peerId), data));
-  HAL_FDCAN_RxFifo0Callback(&can3.handle, FDCAN_IT_RX_FIFO0_NEW_MESSAGE | FDCAN_IT_RX_FIFO0_MESSAGE_LOST);
+  Mc02Can_Poll();
   HOST_ASSERT(can3.fill == 0U && g_mc02_can_stats.rx_queue_peak[2] == HOST_FIFO0_SIZE);
   HOST_ASSERT(!g_mc02_can_stats.rx_queue_drops[2] && g_mc02_can_stats.rx_fifo_lost[2] == 1U);
   for (unsigned i = 0; i < HOST_FIFO0_SIZE; ++i)
@@ -458,11 +486,11 @@ int main(int argc, char **argv)
   }
 
   TestInit();
+  TestCan3Polling();
   TestQueue();
   TestErrors();
   TestTx();
   TestLink();
-
   if (trace && fclose(trace) != 0) return EXIT_FAILURE;
   printf("ok CAN driver and CAN3 service role%d\n", MC02_BOARD_ROLE);
   return EXIT_SUCCESS;

@@ -31,7 +31,9 @@ HAL_StatusTypeDef HAL_FDCAN_ActivateNotification(FDCAN_HandleTypeDef *h, uint32_
   if (((HostCanPort *)h)->failNotify) return HAL_ERROR;
   const uint32_t expected = FDCAN_IT_RX_FIFO0_NEW_MESSAGE | FDCAN_IT_RX_FIFO0_MESSAGE_LOST |
                             FDCAN_IT_BUS_OFF | FDCAN_IT_ERROR_PASSIVE | FDCAN_IT_ERROR_WARNING;
-  return h->State == HAL_FDCAN_STATE_BUSY && events == expected && indexes == 0U ? HAL_OK : HAL_ERROR;
+  if (h->State != HAL_FDCAN_STATE_BUSY || events != expected || indexes != 0U) return HAL_ERROR;
+  h->Instance->IE |= events;
+  return HAL_OK;
 }
 
 

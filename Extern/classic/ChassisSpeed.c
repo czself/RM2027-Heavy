@@ -3,12 +3,14 @@
 #include "ChassisSpeed.h"
 #include "ChassisMotion.h"
 #include "ChassisProtection.h"
+#include "LegAssist.h"
 #include "HeavyWheel.h"
 #include "Pid.h"
 #include "Mc02CanBus.h"
 #include "Uart1_Buffer.h"
 #include <math.h>
 #include <stdio.h>
+#include <string.h>
 
 #if RM2027_BOARD_ROLE != RM2027_ROLE_LOWER || !UART1_RX_ENABLE
 #error "Chassis speed test requires board 1 and USART1 RX"
@@ -20,6 +22,10 @@
 #define STOP_FRAMES     3U       /*!< 退出后需要确认发送成功的零电流帧数。 */
 #define COUNTS_PER_REV  8192     /*!< 电机转子单圈编码器计数。 */
 #define TOKEN_SLOTS     4U       /*!< 保留四份近期报告序号，覆盖 60 ms 回包窗口内的异步串口延迟。 */
+#define TRACK_ASSIST_MAX_RADPS 1.5f /*!< 爬坡档履带单侧速度上限，rad/s。 */
+#define LEG_ACTION_NONE  0U /*!< 本帧不改变后腿动作。 */
+#define LEG_ACTION_RAISE 1U /*!< ↓ 请求抬腿并保持。 */
+#define LEG_ACTION_LOWER 2U /*!< ↑ 请求收腿。 */
 
 /** @brief 一份近期报告的去重凭据，过期后仍保留到环形槽被覆盖以诊断旧回包。 */
 typedef struct
@@ -96,6 +102,7 @@ typedef struct
   uint8_t packet[COMMAND_SIZE];       /*!< 当前 USART1 命令帧的 8 字节拼接区。 */
   unsigned used, fresh;            /*!< 待拼字节数、ID1 至 ID4 的新鲜位图。 */
   bool initialized, available;     /*!< 板级初始化成功、本次序号尚未使用。 */
+  bool legHold;                    /*!< 最近一条有效串口帧中的抬腿保持位。 */
   char state;                      /*!< L 锁定、A 已解锁、运动单字母操作码或 1–8、D 减速。 */
   const char *reason;              /*!< 最近一次锁定原因，保留至下次解锁。 */
 } SpeedTest;
@@ -148,6 +155,32 @@ static uint8_t MotionAxes(char op, int8_t *forward, int8_t *left, int8_t *yaw)
   return (uint8_t)((*forward != 0) + (*left != 0) + (*yaw != 0));
 }
 
+/**
+ * @brief 把底盘前后、横向和偏航轴映射为左右履带的前后速度与差速。
+ * @param[in] s 当前底盘方向与速度斜坡状态。
+ * @param[out] left 左履带目标转速，rad/s，按底盘前进方向为正。
+ * @param[out] right 右履带目标转速，rad/s，按底盘前进方向为正。
+ */
+static void TrackTargets(const SpeedTest *s, float *left, float *right)
+{
+  *left = 0.0f;
+  *right = 0.0f;
+  if (!(IsTranslation(s->state) || s->state == 'D')) return;
+
+  const float speedScale = fminf(1.0f, s->rampMps / fmaxf(TARGET_MPS, 0.01f));
+  const float forward = (float)s->forwardSign * speedScale;
+  float turn = 0.0f;
+  if (s->forwardSign != 0)
+    turn = 0.5f * (float)(s->leftSign + s->yawSign) * speedScale;
+  else if (s->yawSign != 0)
+    turn = 0.5f * (float)s->yawSign * speedScale;
+
+  *left = TRACK_ASSIST_MAX_RADPS * (forward - turn);
+  *right = TRACK_ASSIST_MAX_RADPS * (forward + turn);
+  *left = fmaxf(-TRACK_ASSIST_MAX_RADPS, fminf(TRACK_ASSIST_MAX_RADPS, *left));
+  *right = fmaxf(-TRACK_ASSIST_MAX_RADPS, fminf(TRACK_ASSIST_MAX_RADPS, *right));
+}
+
 /** @brief 只允许保持一个同向运动轴并增减其他轴，同轴反向或完全换轴需先停车。 */
 static bool MotionCompatible(char from, char to)
 {
@@ -165,6 +198,9 @@ static bool MotionCompatible(char from, char to)
 /** @brief 退出运动时清除四轮控制历史，撤销尚在等待的运动帧，随后补发零电流。 */
 static void Stop(SpeedTest *s, const char *reason)
 {
+  if (strcmp(reason, "stop") != 0 && (s->legHold || LegAssist_IsBusy()))
+    LegAssist_EStop((uint32_t)Mc02Can_TimeUs64());
+  if (strcmp(reason, "stop") != 0) s->legHold = false;
   s->available = false;
   if (s->state == 'L') return;
   s->state = 'L';
@@ -198,6 +234,7 @@ static void StopWheel(SpeedTest *s, unsigned index, const char *reason)
     s->fault = (WheelFault){.id = index + 1U, .target = s->target[index],
                             .previousCmd = s->current[index], .sample = s->wheel[index].sample};
   }
+  LegAssist_EStop((uint32_t)Mc02Can_TimeUs64());
   Stop(s, reason);
 }
 
@@ -286,7 +323,7 @@ static void UpdateFeedback(SpeedTest *s, unsigned index, uint64_t stamp)
     if (stamp - w->overSince >= OVERCURRENT_US) { StopWheel(s, index, "overcurrent"); return; }
   }
   else w->overSince = 0U;
-  if ((IsTranslation(s->state)) && ReverseTrip(w, s->target[index]))
+  if (IsTranslation(s->state) && ReverseTrip(w, s->target[index]))
     StopWheel(s, index, "reverse");
 }
 
@@ -322,6 +359,12 @@ static bool Ready(SpeedTest *s, uint64_t now)
     if (w->sample.rpm > STILL_RPM || w->sample.rpm < -STILL_RPM) still = false;
   }
 
+  if (s->legHold && now - s->lastCommand >= COMMAND_US)
+  {
+    s->legHold = false;
+    LegAssist_Release((uint32_t)now);
+  }
+
   const char *fault = NULL;
   if (now - s->lastStep > MAX_STEP_US) fault = "timing";
   else if (g_mc02_can_stats.bus_off[0] || g_mc02_can_stats.error_passive_active[0] ||
@@ -329,7 +372,7 @@ static bool Ready(SpeedTest *s, uint64_t now)
   else if (s->fresh != 15U ||
            ((s->state == 'L' || s->state == 'A') && newest - oldest > SKEW_US)) fault = "feedback";
   else if (s->state == 'A' && !still) fault = "moving";
-  else if (s->state != 'L' && now - s->lastCommand >= COMMAND_US) fault = "timeout";
+  else if ((s->state != 'L' || s->legHold) && now - s->lastCommand >= COMMAND_US) fault = "timeout";
   else if (s->state == 'D' && now - s->start >= BRAKE_US) fault = "brake_limit";
   else if (s->state == 'A' && now - s->start >= ARM_US) fault = "limit";
 
@@ -392,7 +435,7 @@ static bool CheckSequence(SpeedTest *s, uint32_t id, uint64_t now, unsigned *mat
   {
     s->sequence = (SequenceFault){
       .received = id, .expected = s->token, .ageUs = (uint32_t)reportAge,
-      .op = s->packet[1], .previousOp = s->previousOp,
+      .op = (uint8_t)(s->packet[1] & 0x7FU), .previousOp = s->previousOp,
       .available = entry ? entry->available : s->available, .valid = true
     };
   }
@@ -411,14 +454,33 @@ static void Command(SpeedTest *s, uint64_t now, bool ready)
 {
   const uint8_t *p = s->packet;
   const uint32_t id = ((uint32_t)p[2] << 24) | ((uint32_t)p[3] << 16) | ((uint32_t)p[4] << 8) | p[5];
-  const char op = (char)p[1];
+  const uint8_t legAction = p[0] == 0xA6U ? LEG_ACTION_RAISE :
+                           (p[0] == 0xA7U ? LEG_ACTION_LOWER : LEG_ACTION_NONE);
+  const bool modernLegKeep = p[0] == 0xA8U || p[0] == 0xA6U || p[0] == 0xA7U;
+  const bool shiftHeld = (p[1] & 0x80U) != 0U || p[1] == (uint8_t)'U';
+  const char op = (char)(p[1] & 0x7FU);
   if (CommandCRC(p) != (uint16_t)((p[6] << 8) | p[7])) { Stop(s, "crc"); return; }
-  if (op == 'X') { s->available = false; Stop(s, "stop"); return; }
+  if (legAction == LEG_ACTION_RAISE) s->legHold = true;
+  else if (legAction == LEG_ACTION_LOWER) {
+    s->legHold = false;
+    LegAssist_Release((uint32_t)now);
+  }
+  if (op == 'X')
+  {
+    s->available = false;
+    LegAssist_EStop((uint32_t)now);
+    Stop(s, "stop");
+    return;
+  }
   /* 松键立即退出驱动。松键帧不刷新通信超时，减速期间仍需有效的 H 回包。 */
   if (op == 'R')
   {
-    s->previousOp = p[1];
+    s->previousOp = (uint8_t)op;
     s->available = false;
+    if (!modernLegKeep) {
+      s->legHold = shiftHeld;
+      if (!shiftHeld) LegAssist_Release((uint32_t)now);
+    }
     if (!IsTranslation(s->state)) { Stop(s, "stop"); return; }
     if (s->tx.Pending && s->nonzero) Mc02Can_Abort(&s->tx);
     s->state = 'D';
@@ -432,12 +494,28 @@ static void Command(SpeedTest *s, uint64_t now, bool ready)
   unsigned tokenSlot = 0U;
   if (!CheckSequence(s, id, now, &tokenSlot)) return;
   s->replyTokens[tokenSlot].available = false;
-  s->previousOp = p[1];
+  s->previousOp = (uint8_t)op;
   if (id == s->token) s->available = false;
   ++s->replies;
   s->lastCommand = now;
 
-  if (op == 'P') { Stop(s, "stop"); return; }
+  /* 最高位携带 Shift，低 7 位保留底盘操作符；兼容旧版单字节 U 请求。 */
+  if (legAction == LEG_ACTION_NONE && !modernLegKeep) s->legHold = shiftHeld;
+  if (op == 'U')
+  {
+    return;
+  }
+
+  if (op == 'P' && shiftHeld) return;
+  if (op == 'P')
+  {
+    if (!modernLegKeep && legAction != LEG_ACTION_RAISE) {
+      s->legHold = false;
+      LegAssist_Release((uint32_t)now);
+    }
+    Stop(s, "stop");
+    return;
+  }
   if (s->state == 'L')
   {
     if (op == 'V' && ready)
@@ -470,7 +548,7 @@ static void ReadCommands(SpeedTest *s, uint64_t now, bool ready)
   {
     const int byte = Uart1Buffer_ReadByte();
     if (byte == -1) break;
-    if (byte < 0 || (!s->used && byte != 0xA5))
+    if (byte < 0 || (!s->used && byte != 0xA5 && byte != 0xA6 && byte != 0xA7 && byte != 0xA8))
     {
       s->used = 0U;
       Stop(s, "uart");
@@ -664,8 +742,10 @@ static void SendWheels(SpeedTest *s)
  */
 static void Report(SpeedTest *s, uint64_t now, bool ready)
 {
-  char line[256];
+  char line[320];
   const WheelFault *fault = &s->fault;
+  LegAssistDiagnostics legDiag;
+  LegAssist_GetDiagnostics((uint32_t)now, &legDiag);
   s->lastReport = now;
   s->token = (uint32_t)now;
   s->previousOp = 0U;
@@ -691,19 +771,31 @@ static void Report(SpeedTest *s, uint64_t now, bool ready)
       fault->id, (int)lroundf(fault->target), (int)fault->sample.rpm, (int)fault->previousCmd,
       (int)fault->sample.current_raw, (unsigned)fault->sample.temp_c);
   if (n < 0 || (size_t)n >= sizeof line - used) return;
+  used += (size_t)n;
 
   if (s->sequence.valid)
   {
     const SequenceFault *seq = &s->sequence;
-    used += (size_t)n;
     n = snprintf(line + used, sizeof line - used, ",%lu,%lu,%u,%lu,%u,%u",
         (unsigned long)seq->received, (unsigned long)seq->expected, (unsigned)seq->available,
         (unsigned long)seq->ageUs, (unsigned)seq->op, (unsigned)seq->previousOp);
     if (n < 0 || (size_t)n >= sizeof line - used) return;
+    used += (size_t)n;
   }
 
+  n = snprintf(line + used, sizeof line - used,
+      ",%u,%u,%u,%u,%u,%d,%d,%d,%d,%u,%u,%u",
+      (unsigned)legDiag.coreState, (unsigned)legDiag.fault, (unsigned)legDiag.legFreshMask,
+      (unsigned)legDiag.legStatus[0], (unsigned)legDiag.legStatus[1],
+      (int)legDiag.legX_mrad[0], (int)legDiag.legX_mrad[1],
+      (int)legDiag.legTorque_cNm[0], (int)legDiag.legTorque_cNm[1],
+      (unsigned)legDiag.trackFreshMask, (unsigned)legDiag.trackStatus[0],
+      (unsigned)legDiag.trackStatus[1]);
+  if (n < 0 || (size_t)n >= sizeof line - used) return;
+  used += (size_t)n;
+
   /* 旧日志中 64 字节整行后回包计数停滞。计入 CRLF，整倍数时补一个尾随空格。 */
-  const bool pad = (used + (size_t)n + 2U) % 64U == 0U;
+  const bool pad = (used + 2U) % 64U == 0U;
   Uart1Buffer_Printf("%s%s\r\n", line, pad ? " " : "");
   s->available = true;
 }
@@ -715,6 +807,7 @@ HAL_StatusTypeDef ChassisSpeed_Init(FDCAN_HandleTypeDef *can1, FDCAN_HandleTypeD
 {
   if (test.initialized || Mc02Can_Init(can1, can2, can3) != HAL_OK) return HAL_ERROR;
   Uart1Buffer_Init();
+  LegAssist_Init();
   test = (SpeedTest){.initialized = true, .state = 'L', .reason = "boot"};
   return HAL_OK;
 }
@@ -731,6 +824,9 @@ void ChassisSpeed_Poll(void)
   CheckTx(s);
   const bool ready = Ready(s, now);
   ReadCommands(s, now, ready);
+  float leftTrackTargetRadps, rightTrackTargetRadps;
+  TrackTargets(s, &leftTrackTargetRadps, &rightTrackTargetRadps);
+  LegAssist_Poll(s->legHold, leftTrackTargetRadps, rightTrackTargetRadps, (uint32_t)now);
   if (IsTranslation(s->state) || s->state == 'D') Calculate(s, now);
   SendWheels(s);
   s->lastStep = now;

@@ -34,6 +34,16 @@ def sample(token, replies, state="L", ready=True, fresh=15, zeros=0):
                         [(0, 0, 0)] * 4)
 
 
+def test_report_framing():
+    """验证换行被CDC合并时仍能按连续SPEED标记恢复报告。"""
+    first = b"SPEED5,1,0,L,none,1,15,0,0,0,0,0,0,0,0,0,0,0,0,0,0"
+    second = first.replace(b",1,0,", b",2,1,")
+    frames, remainder = panel.extract_report_frames(first + second)
+    check(frames == [first] and remainder == second, "连续SPEED报告无换行时按标记拆帧")
+    frames, remainder = panel.extract_report_frames(first + b"\r\n" + second + b"\r\n")
+    check(frames == [first, second] and remainder == b"", "标准CRLF报告按换行拆帧")
+
+
 def test_inputs():
     """不用显示器，模拟 Tk 空闲回调和窗口收到的键鼠事件。"""
     class IdleQueue:
@@ -105,6 +115,24 @@ def test_inputs():
     check(not inputs.held and not inputs.pending, "失焦清除键鼠状态和未确认的松键")
     inputs.key("s", True)
     check(inputs.held == {"s"}, "切回窗口后可开始新一轮检查")
+    leg_edges = []
+    leg = panel.InputMonitor(queue, lambda: None, lambda key, down: leg_edges.append((key, down)))
+    check(leg.keys["up"] == "收腿" and leg.keys["down"] == "抬腿32°",
+          "上箭头收腿、下箭头抬腿32度")
+    leg.key("Up", True)
+    leg.key("Up", True)
+    leg.key("w", True)
+    check(leg.held == {"up", "w"} and leg_edges == [("leg_lower", True), ("w", True)],
+          "上箭头只产生一次收腿边沿，并可与前进同时按住")
+    leg.key("Up", False)
+    leg.key("Up", True)
+    queue.flush()
+    check(leg.held == {"up", "w"} and leg_edges == [("leg_lower", True), ("w", True)],
+          "系统30毫秒松开/重按重复事件不会切断收腿请求")
+    leg.key("Up", False)
+    queue.flush()
+    check(leg.held == {"w"} and leg_edges[-1] == ("leg_lower", False),
+          "真实松开上箭头确认后结束收腿请求，前进键继续保持")
 
 
 def test_drive_keys():
@@ -137,7 +165,7 @@ def test_drive_keys():
             inputs.change("mouse-F", False)
             check(c.op == direction and not tx, "普通鼠标松开不影响键盘持有的方向")
             inputs.change(key, False)
-            check(tx == [panel.packet("R")] and c.op == "D", "释放持有方向立即请求减速")
+            check(tx == [panel.packet("R", 5)] and c.op == "D", "释放持有方向立即请求减速")
             report(6, "L")
             report(7, "L")
             inputs.change(key, True)
@@ -196,7 +224,7 @@ def test_drive_keys():
     check(combined_report(6, "1") == panel.packet("F", 6), "组合转单轴期间保持方向直到板端确认切换")
     combined_report(7, "F")
     inputs.change("w", False)
-    check(tx == [panel.packet("R")], "最后一个运动键松开后请求停车")
+    check(tx == [panel.packet("R", 7)], "最后一个运动键松开后请求停车")
 
     inputs.change("w", True)
     inputs.change("s", True)
@@ -226,12 +254,13 @@ def test_reply_count_jitter():
 def main():
     """交叉验证 CRC、报告解析、持续按住运动、松键和每报告确认。"""
     record("STEP", "本机键鼠输入显示")
+    test_report_framing()
     test_inputs()
     test_drive_keys()
     test_reply_count_jitter()
     test_diagonal_keys()
     record("STEP", "电脑报告与 CRC 协议")
-    check(panel.packet("A", 0x12345678) == bytes.fromhex("a54112345678a32c"),
+    check(panel.packet("A", 0x12345678) == bytes.fromhex("a84112345678ed6f"),
           "操作、报告序号大端编码和 CRC16 与板端样例一致")
     fields = ["SPEED1", "123", "4", "L", "none", "1", "15", "0"] + ["0", "0", "0"] * 4
     check(panel.Sample.parse((",".join(fields) + "\r\n").encode("ascii")).ready,
@@ -250,6 +279,12 @@ def main():
     combined_fields = ["SPEED5", "124", "9", "1", "none", "0", "15", "0"] + ["0"] * 26
     check(panel.Sample.parse((",".join(combined_fields) + "\n").encode()).state == "1",
           "SPEED5 能解析前进加左旋组合状态")
+    diagnostic_fields = combined_fields + ["6", "0", "3", "1", "1", "400", "410", "1250", "1300", "3", "1", "1"]
+    diagnostic = panel.Sample.parse((",".join(diagnostic_fields) + "\n").encode())
+    diagnostic_row = next(csv.DictReader([panel.CSV_HEADER, diagnostic.csv_row(0)]))
+    check(diagnostic.leg_diagnostics[:5] == (6, 0, 3, 1, 1) and "HOLD/NONE" in diagnostic.leg_text()
+          and diagnostic_row["legL_x_mrad"] == "400" and diagnostic_row["trackR_status"] == "1",
+          "腿状态、故障、位置、力矩和履带反馈可解析并写入 CSV")
     if len(sys.argv) > 1:
         record("STEP", "交叉检查板端生成的回包锁定与单轮停机报告")
         released, late, first, padded = Path(sys.argv[1]).read_bytes().splitlines(keepends=True)
@@ -278,7 +313,8 @@ def main():
         stalled = panel.Sample.parse(first)
         check(stalled.profile == "SPEED5" and stalled.csv_row(0).split(",")[1] == "SPEED5",
               "新固件与日志明确标注 SPEED5")
-        check(panel.Sample.parse(first.replace(b"SPEED5", b"SPEED2")).profile == "SPEED2",
+        speed2 = b",".join(first.split(b",")[:34]).replace(b"SPEED5", b"SPEED2")
+        check(panel.Sample.parse(speed2).profile == "SPEED2",
               "保留读取旧版 SPEED2 的能力")
         check(stalled.fault[:3] == (4, -330, -3) and "右后 4" in stalled.fault_text(),
               "停机快照定位到右后轮，保留清零前的目标和反馈")
@@ -287,7 +323,7 @@ def main():
         for reason in (b"continuity", b"overcurrent"):
             check(panel.Sample.parse(first.replace(b"stall", reason)).fault == stalled.fault,
                   "编码器异常和反馈过流均保留单轮快照")
-        check(len(padded) == 129 and panel.Sample.parse(padded).fault == stalled.fault,
+        check(len(padded) % 64 != 0 and panel.Sample.parse(padded).fault == stalled.fault,
               "报告补空格后仍能正确读取快照")
         row = next(csv.DictReader([panel.CSV_HEADER, stalled.csv_row(0)]))
         check(row["fault_id"] == "4" and row["fault_current"] == "-487"
@@ -336,7 +372,7 @@ def main():
     check(control.reply(walk(3)) == panel.packet("V", 3), "SPEED5 自动解锁发送板端就绪解锁命令")
     check(control.reply(walk(4, "A")) == panel.packet("B", 4), "后退键等待解锁期间持续保持请求")
     check(control.reply(walk(5, "B")) == panel.packet("B", 5), "按住时持续后退")
-    check(control.release() == panel.packet("R"), "松开立即请求受控停车")
+    check(control.release() == panel.packet("R", 5), "松开立即请求受控停车")
     check(control.reply(walk(6, "D")) == panel.packet("H", 6), "减速时仅维持通信")
     control.press("F")
     check(control.op == "D" and control.reply(walk(7, "D")) == panel.packet("H", 7),
@@ -346,6 +382,52 @@ def main():
     check(control.reply(walk(9)) == panel.packet("P", 9), "停车后等待人工重新解锁")
     control.press("F")
     check(control.reply(sample(10, 9)) == panel.packet("P", 10), "报告版本改变时撤销许可")
+    control = panel.Control(True)
+    control.reply(walk(1))
+    control.reply(walk(2))
+    leg_only = panel.DriveInputs(control, lambda frame: None)
+    leg_only.change("leg_raise", True)
+    check(control.reply(walk(3)) == panel.packet("P", 3, leg_action=1),
+          "静止时单按下箭头发出抬腿请求")
+    leg_only.change("leg_raise", False)
+    leg_only.change("leg_lower", True)
+    check(control.reply(walk(4)) == panel.packet("P", 4, leg_action=2),
+          "静止时单按上箭头发出收腿请求")
+    leg_only.change("leg_lower", False)
+    leg_only.change("w", True)
+    check(control.reply(walk(5)) == panel.packet("V", 5),
+          "收腿期间按 W 可正常解锁底盘")
+    check(control.reply(walk(6, "A")) == panel.packet("F", 6),
+          "收腿期间底盘前进命令正常生效")
+    control = panel.Control(True)
+    control.reply(walk(1))
+    control.reply(walk(2))
+    shift_start = panel.DriveInputs(control, lambda frame: None)
+    shift_start.change("leg_raise", True)
+    shift_start.change("w", True)
+    check(control.reply(walk(3)) == panel.packet("V", 3, leg_action=1),
+          "下箭头与首次前进同时按下时，解锁帧保留抬腿请求")
+    check(control.reply(walk(4, "A")) == panel.packet("F", 4, leg_action=1),
+          "解锁后前进和抬腿请求同帧生效")
+    control = panel.Control(True)
+    control.reply(walk(1))
+    control.reply(walk(2))
+    control.press("F")
+    check(control.reply(walk(3, "A")) == panel.packet("F", 3),
+          "先进入前进状态，再按上箭头测试行驶中抬腿")
+    shift_inputs = panel.DriveInputs(control, lambda frame: None)
+    shift_inputs.change("leg_raise", True)
+    check(control.reply(walk(4, "F")) == panel.packet("F", 4, leg_action=1),
+          "按住下箭头时 USART1 帧同时带前进操作符和抬腿请求")
+    check(control.reply(walk(5, "F")) == panel.packet("F", 5, leg_action=1),
+          "下箭头保持期间持续发送抬腿请求和当前前进方向")
+    shift_inputs.held.add("w")
+    shift_inputs.change("a", True)
+    check(control.op == "M" and control.reply(walk(6, "F")) == panel.packet("M", 6, leg_action=1),
+          "下箭头按住时仍可切换到左前，操作符和抬腿请求同帧传输")
+    shift_inputs.change("leg_raise", False)
+    check(control.reply(walk(7, "M")) == panel.packet("M", 7),
+          "松开下箭头后恢复左前操作码，板端保持腿部状态")
     print("电脑面板协议检查完成")
 
 

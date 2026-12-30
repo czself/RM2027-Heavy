@@ -13,6 +13,7 @@ trap 'rm -rf "$OUT"' EXIT
     -I"$ROOT/Drivers/STM32H7xx_HAL_Driver/Inc" -I"$ROOT/Drivers/CMSIS/Include" \
     -I"$ROOT/Drivers/CMSIS/Device/ST/STM32H7xx/Include" \
     "$HERE/test_chassis_speed.c" "$ROOT/BaseLibrary/Pid.c" "$ROOT/HOST_BACK_TEST/Can_Bus/host/HostCan.c" \
+    "$ROOT/Extern/classic/LegAssist.c" "$ROOT/Extern/classic/LegAssistCore.c" \
     "$ROOT/Data_Transmit/Mc02CanBus.c" "$ROOT/Data_Transmit/Mc02CanProtocol.c" \
     "$ROOT/Wheel_kinematics/HeavyWheel.c" "$ROOT/Wheel_kinematics/MecanumWheel.c" \
     -lm -o "$OUT/test_chassis_speed"

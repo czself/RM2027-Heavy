@@ -10,15 +10,15 @@
  *   按住后目标升得多快     → ACCEL_MPS2
  *   松键后目标降得多快     → DECEL_MPS2
  *   目标已稳定但轮速跟不上 → 本文件末尾 wheelSpeedPid
- * 例如想把目标调慢，可只将 TARGET_MPS 的 0.850f 改为 0.650f（m/s）。
+ * 当前欠压排查档将 TARGET_MPS 设为 0.420f（m/s）。
  * 转子 rpm 是电机转速；raw 是 C620 电流指令码。目标值与实际地面速度可能不同。
  * 修改后在工程根目录运行 bash scripts/Python/check.sh，重新烧录 mc02_chassis_speed 后生效。
  */
 
 /* 目标速度与加减速 */
-#define TARGET_MPS      0.850f   /*!< 平移目标，m/s。调小则最终目标更慢；实际给定还受 RIM_MAX_MPS 约束。 */
-#define ACCEL_MPS2      0.50f    /*!< 起步给定加速度，m/s²。调小则爬升更缓；从零到目标用时约为目标速度除以此值。 */
-#define DECEL_MPS2      1.25f    /*!< 松开最后一个方向键后的给定减速度，m/s²。调大则目标下降更快。当前从 0.850 m/s 降到零约 0.68 s，实际停车时间还受制动能力影响。 */
+#define TARGET_MPS      0.420f   /*!< 欠压排查档平移目标，m/s。实际给定还受 RIM_MAX_MPS 约束。 */
+#define ACCEL_MPS2      0.28f    /*!< 欠压排查档起步给定加速度，m/s²。降低瞬时母线功率需求。 */
+#define DECEL_MPS2      0.75f    /*!< 松开最后一个方向键后的给定减速度，m/s²。当前从 0.420 m/s 降到零约 0.56 s。 */
 
 /* 轮速反馈与死区 */
 #define RPM_ALPHA       0.15f    /*!< 每帧新轮速的权重，取 (0,1]。接近 1 跟随更快，减小更平滑、滞后更大。 */

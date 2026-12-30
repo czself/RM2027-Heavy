@@ -18,11 +18,13 @@ CAN1 曲线的横轴按入队尝试和成功取帧次数推进。CAN3 横轴为�
 | [host/HostCan.c](host/HostCan.c) | 提供 HAL 函数，模拟 FIFO0、入队失败、发送事件和中止申请 |
 | [test_can_bus.c](test_can_bus.c) | 提供输入帧和模拟时钟，运行检查，按需写两组曲线数据 |
 
-接收时有两级队列。先由模拟控制器的 **FIFO0** 暂存最多 16 帧，回调再把通过格式和路由校验的帧搬到每路各自的**软件环形队列**。软件队列有 64 个槽位，留一个槽位区分空和满，所以最多存 63 帧。
+接收时有两级队列。先由模拟控制器的 **FIFO0** 暂存最多 16 帧，CAN1/2由回调、CAN3由任务轮询，把通过格式和路由校验的帧搬到每路各自的**软件环形队列**。软件队列有 64 个槽位，留一个槽位区分空和满，所以最多存 63 帧。
 
 ```mermaid
 flowchart TD
-    A[QueueRx 写模拟 FIFO0] --> B[HAL_FDCAN_RxFifo0Callback]
+    A[QueueRx 写模拟 FIFO0] -->|CAN1/2| B[HAL_FDCAN_RxFifo0Callback]
+    A -->|CAN3| P[Mc02Can_Poll]
+    P --> C
     B --> C[Mc02Can_CheckRx 校验总线、角色和长度]
     C --> D[正式驱动按物理总线入队]
     D --> E[TwoBoardService_Poll 只取 CAN3]
@@ -40,18 +42,22 @@ flowchart TD
 | --- | --- | --- |
 | `HostPort_Init(&can1, start)`、`InitBuses()` | 传入模拟端口地址和以 32 位字为单位的起始偏移。三路起点为 0、853、1706 | 重建端口并调用 `Mc02Can_Init(&can1.handle, &can2.handle, &can3.handle)`。测试区间长度为假设值，只检查布局判断逻辑 |
 | `Header(id)` | 传入 11 位标准 ID | 返回经典 CAN、8 字节数据帧头 |
-| `QueueRx(port, header, data)`、`Receive(port, header, data)` | 端口指针、帧头和至少 8 字节的载荷。调用时复制数据 | 前者返回能否放入模拟 FIFO0，后者还调用接收回调 |
+| `QueueRx(port, header, data)`、`Receive(port, header, data)` | 端口指针、帧头和至少 8 字节的载荷。调用时复制数据 | 前者只放入模拟FIFO0，后者按端口调用CAN1/2回调或CAN3轮询 |
 | `TxEvent(port, marker, type)` | 端口指针、该端口的发送标记、HAL 事件类型 | 留下一条待处理事件，下一次轮询取走。标记用于匹配本机请求，与协议序号分开 |
-| `PeerFrame(atUs, seq, echo, badCrc)` | 模拟到达时刻 µs、对端序号、本端被回显的序号、是否破坏校验字节 | 按当前角色生成对端帧并触发 CAN3 回调 |
+| `PeerFrame(atUs, seq, echo, badCrc)` | 模拟到达时刻 µs、对端序号、本端被回显的序号、是否破坏校验字节 | 按当前角色生成对端帧并调用CAN3任务轮询 |
 | `PollLink(&link, nowUs, event)` | 已初始化的会话对象地址、本轮采样时刻 µs、中文事件说明 | 返回本轮新接收帧数，记录在线和会话状态 |
 | `TraceQueue(taken, event)` | 成功取走的总帧数、中文事件说明 | 用驱动累计入队数减去已取走数，记录深度和累计丢帧 |
-| `main(argc, argv)` | 单独运行无需参数，总回归额外传入一个 CSV 输出路径 | 依次运行以下五组检查，任一断言失败时中止当前测试程序 |
+| `main(argc, argv)` | 单独运行无需参数，总回归额外传入一个 CSV 输出路径 | 常规模式运行六组检查，启用单DAP宏时再运行升级分发检查，任一断言失败时中止当前测试程序 |
 
 ## 三、各接口的实现
 
 ### TestInit
 
 检查初始化前发送、空句柄、过滤配置失败、启动失败和通知配置失败。重新建立三路模拟端口后，检查消息 RAM 相邻区间、重叠区间和越界。模拟 DWT 每微秒增加 480 个周期。先走 479 个周期，再走 1 个周期，随后跨过 32 位计数器上限，验证余数与回绕后的累计时间。
+
+### TestCan3Polling
+
+检查CAN1/2接收中断使能，CAN3中断关闭。向CAN3硬件FIFO放帧，单独调用发送轮询不会消费；调用`Mc02Can_Poll()`后，帧进入软件队列，采样时标正确。CAN1帧仍需接收回调搬运。
 
 ### TestQueue
 
@@ -72,3 +78,12 @@ flowchart TD
 板1接收 `0x311`，板2接收 `0x310`。本机发送事件表示控制器已发送，回显表示对端把它收到的序号带了回来。先单独注入回显，再把发送事件与下一帧回显放在同一轮，检查会话建立顺序。重复帧和坏 CRC 不刷新计时。中断晚于板级任务采样时，将接收时标限制在本轮采样时刻。
 
 发送超时后下一周期继续用原序号。接收达到超时边界时先处理队列中的新帧，过期帧无法维持在线。失联后，连续序号可以先恢复在线，新发送得到有效回显后才恢复双向会话。测试最后检查动作许可仍关闭。
+
+
+### TestUpgradePolling
+
+同一回归脚本额外以板1`MC02_SINGLE_DAP_APP`和板2`MC02_SINGLE_DAP_BRIDGE`编译。四种升级帧依次放入硬件FIFO，不触发CAN3接收中断，通过真实`Mc02Can_Poll`、路由检查和`TwoBoardService_Poll`进入注册回调。验证载荷保持原样、每帧只分发一次，涵盖HELLO/BEGIN/DATA/FINISH。
+
+## 四、调参指南
+
+这些用例验证收包机制及状态顺序，未连接车辆，也不执行Flash写入。更改轮询节拍或FIFO预算时，先运行本脚本四种角色/模式，再验证板端实际任务节拍、FIFO丢帧与升级响应。保留CAN1/2中断接收和CAN3轮询的分工。

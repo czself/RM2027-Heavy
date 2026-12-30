@@ -23,7 +23,11 @@ static _Atomic uint16_t txTail;  /*!< 仅发送中断推进，指向下一待发
 
 
 #if UART1_RX_ENABLE
+#ifdef MC02_SINGLE_DAP_BRIDGE
+#define UART1_RX_SIZE 2048U /*!< 板2升级桥接收环容量，字节。 */
+#else
 #define UART1_RX_SIZE 64U                /*!< 专项命令接收环容量，字节，保留一个空槽。 */
+#endif
 static uint8_t rxBuffer[UART1_RX_SIZE];
 static _Atomic unsigned rxHead, rxTail;  /*!< 中断发布写位置，任务更新读位置。 */
 static _Atomic unsigned rxFault;          /*!< 失步后任务必须先丢弃积压字节。 */
@@ -54,18 +58,42 @@ static void ReceiveByte(void)
 }
 
 
+/** @brief 任务上下文补读 USART1，覆盖 DAP CDC 映射下 RX 中断未及时触发的情况。 */
+static void PollReceive(void)
+{
+  unsigned count = 0U;
+  while ((USART1->ISR & USART_ISR_RXNE_RXFNE) != 0U && count++ < UART1_RX_SIZE)
+  {
+    ReceiveByte();
+  }
+}
+
+
 /** @brief 任务优先处理丢字节事件，防止用故障前后的数据拼成一条指令。 */
 int Uart1Buffer_ReadByte(void)
 {
+  /*
+   * 正常路径由 USART1_IRQHandler 收字节。DAP 虚拟串口在部分固件版本
+   * 下只可靠触发发送方向的中断，任务轮询补读 RDR，避免命令永远停在
+   * 外设寄存器而报告仍然可以持续输出。
+   */
+  __disable_irq();
+  PollReceive();
   if (atomic_exchange(&rxFault, 0U))
   {
     rxTail = rxHead;
+    __enable_irq();
     return -2;
   }
   const unsigned tail = rxTail;
-  if (tail == rxHead) return -1;
+  if (tail == rxHead)
+  {
+    __enable_irq();
+    return -1;
+  }
   const int data = rxBuffer[tail];
   rxTail = (tail + 1U) % UART1_RX_SIZE;
+  __enable_irq();
   return data;
 }
 #endif
@@ -114,6 +142,14 @@ static void PushText(const char *text, size_t length)
   atomic_store_explicit(&txHead, head, memory_order_release);
 }
 
+
+#ifdef MC02_SINGLE_DAP_BRIDGE
+/** @brief 板2桥将一条二进制应答入队。data 在调用期有效，length 为字节数。 */
+void Uart1Buffer_WriteBytes(const uint8_t *data, uint16_t length)
+{
+  if (data) PushText((const char *)data, length);
+}
+#endif
 
 /** @brief 格式化诊断文本，超长时截断至临时文本缓冲区容量。 */
 void Uart1Buffer_Printf(const char *format, ...)
