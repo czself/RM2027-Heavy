@@ -55,7 +55,8 @@ def parser():
     result.add_argument('action', nargs='?', choices=('check', 'probe', 'update'), default='update')
     result.add_argument('--profile', choices=tuple(direct.ENVIRONMENTS), default='formal')
     result.add_argument('--serial', default='305410062834', help='接底盘板1的DAP序列号')
-    result.add_argument('--speed', type=int, choices=(50, 125, 250, 500), default=125)
+    result.add_argument('--speed', type=int, choices=(50, 125, 250, 500, 2000), default=2000,
+                        help='SWD 时钟频率，单位 kHz，默认 %(default)s kHz')
     result.add_argument('--dap-backend', choices=('auto', 'usb_bulk', 'hid'), default='auto',
                         help='DAP通信后端，auto优先v2，hid指定v1，usb_bulk指定v2')
     return result

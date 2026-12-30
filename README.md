@@ -13,7 +13,7 @@ RoboMaster 2027 重装机器人双 DM-MC02 工程。板1负责底盘，板2负�
 ./flash single --profile chassis-speed
 ```
 
-连接失败时可用 `./flash single probe --speed 50` 跳过编译，仅检查 SWD 和芯片 UID。该命令保持原 UID 绑定，跳过停核、复位与擦写。
+SWD 默认使用 2000 kHz。日常烧录省略 `--speed`，显式指定的值会覆盖默认值。连接失败时可用 `./flash single probe --speed 50` 低速检查 SWD 和芯片 UID，跳过编译、停核、复位与擦写。
 
 若板1仍运行旧 A/B 槽应用，`update` 会核对旧槽头及向量，完整备份并校验扇区0后迁移为直连应用。此步替换旧引导，旧 A/B 槽正文及板2保持原样，流程见[旧槽迁移说明](Flashing_Methods/双MC02构建与烧录说明.md#旧-ab-槽迁移为直连应用)。
 

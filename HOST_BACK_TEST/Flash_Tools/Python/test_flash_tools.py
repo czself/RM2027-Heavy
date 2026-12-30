@@ -164,8 +164,10 @@ def main():
     args = flash.parser().parse_args(['probe', '--speed', '50'])
     check(args.action == 'probe' and args.speed == 50, '50 kHz连接诊断命令可用')
     defaults = flash.parser().parse_args([])
-    check(defaults.action == 'update' and defaults.speed == 125 and defaults.dap_backend == 'auto',
-          '默认更新流程、125 kHz和auto后端保持原样')
+    check(defaults.action == 'update' and defaults.speed == 2000 and defaults.dap_backend == 'auto',
+          '默认更新使用 2000 kHz 和 auto 后端')
+    check(flash.parser().parse_args(['update', '--speed', '2000']).speed == 2000,
+          '可显式指定 2000 kHz')
     hid_args = flash.parser().parse_args(['probe', '--dap-backend', 'hid', '--speed', '50'])
     check(hid_args.dap_backend == 'hid', '命令行可显式选择v1/HID通道')
     check('CMD_INFO' in swd.openocd_connection_error('CMSIS-DAP command CMD_INFO failed.'),
@@ -175,7 +177,10 @@ def main():
     check(swd.openocd_connection_error('other failure') == 'OpenOCD连接失败，见openocd.log',
           '其余连接错误仍指向完整日志')
     with TemporaryDirectory() as temporary:
-        session = swd.OpenOcd('305410062834', 50, Path(temporary))
+        session = swd.OpenOcd(defaults.serial, defaults.speed, Path(temporary))
+        command = session._arguments('/usr/bin/openocd', Path(temporary), 12345)
+        check('adapter speed 2000' in command, '默认 SWD 频率传入 OpenOCD')
+        session = swd.OpenOcd(args.serial, args.speed, Path(temporary))
         command = session._arguments('/usr/bin/openocd', Path(temporary) / 'tool-openocd', 12345)
         check(command[command.index('-s') + 1] ==
               str(Path(temporary) / 'tool-openocd/openocd/scripts'),
